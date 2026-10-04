@@ -1,0 +1,58 @@
+# Deployment configuration template. Copy this file to `configs/<project>.yaml`,
+# adapt the values, and deploy with:
+#
+#   GOSERVE_DEPLOY_CONFIG=configs/<project>.yaml pulumi up -s <project>
+#
+# or `task deploy:up STACK=<project>` from the repository root.
+#
+# Every key can be overridden by an environment variable: prefix GOSERVE_DEPLOY_,
+# nested keys joined with "_" (e.g. service.name -> GOSERVE_DEPLOY_SERVICE_NAME).
+#
+# SECRETS (cookie_secret, resend_api_key) are never committed: leave them empty
+# here and export them:
+#   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
+#   export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
+#
+# Validated with go-playground/validator (mirrors the app's config rules).
+
+# Optional guard: warn when this config is run under a different pulumi stack.
+stack: ""
+
+# Google Cloud project and region of the deployment.
+project: ""                                # required
+region: europe-west1
+
+image:
+  # Full Artifact Registry image reference to deploy, e.g.
+  #   "europe-west1-docker.pkg.dev/<project>/goserve/goserve@sha256:..."
+  # The GitHub Actions tag pipeline builds and pushes the image and injects it
+  # via GOSERVE_DEPLOY_IMAGE_REF. For manual deploys, set it here.
+  ref: ""
+
+service:
+  name: goserve                            # Cloud Run service name [a-z][-a-z0-9]*
+  min_instances: 0
+  max_instances: 5
+  cpu: "1"
+  memory: "256Mi"
+  public: true                             # allow unauthenticated https access
+  env: {}                                  # extra GOSERVE_* env passthrough
+    # GOSERVE_LOG_LEVEL: debug
+
+spa:
+  mode: gcs                                # gcs | proxy | local
+  bucket: ""                               # gcs: "" = create + seed from seed_dir
+  seed_dir: "../dev/sample-spa"            # assets uploaded into a created bucket
+  proxy_url: ""                            # required when mode = proxy
+
+email:
+  adapter: resend                          # resend | smtp | log
+  from: "no-reply@example.com"             # required; display-name form allowed
+
+usage:
+  client_ip_source: x_forwarded_for        # remote | x_forwarded_for (Cloud Run)
+
+# Leave empty here; supplied via GOSERVE_DEPLOY_SECRETS_* environment variables.
+secrets:
+  cookie_secret: ""                        # required (rate-limit cookie signing)
+  resend_api_key: ""                       # required when email.adapter = resend

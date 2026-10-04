@@ -1,0 +1,15 @@
+# air — live reload for the dev stack. See https://github.com/air-verse/air
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/main ./cmd/server"
+  bin = "./tmp/main"
+  include_ext = ["go", "yaml", "yml"]
+  exclude_regex = ["_test.go", "dev/", "tmp/", "bin/", "\\.git"]
+  delay = 1000
+  stop_on_error = true
+  log = "build-errors.log"
+
+[screen]
+  clear_on_rebuild = true

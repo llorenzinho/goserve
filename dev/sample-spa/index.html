@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>goserve demo SPA</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <main class="shell">
+    <h1>goserve <span class="muted">demo SPA</span></h1>
+
+    <nav>
+      <a href="#/home">Home</a>
+      <a href="#/about">About</a>
+      <a href="#/contact">Contact</a>
+    </nav>
+
+    <section id="view" class="view">
+      <h2 id="page-title">Home</h2>
+      <p id="page-text">This page is served by goserve. Change the hash to trigger client-side routing.</p>
+    </section>
+
+    <h2>Email quota</h2>
+    <pre id="quota">loading…</pre>
+
+    <h2>Send an email</h2>
+    <form id="mail-form">
+      <label>To <input type="email" name="to" required placeholder="you@example.com" /></label>
+      <label>Subject <input type="text" name="subject" required placeholder="Hello" /></label>
+      <label>Message <textarea name="body" rows="3" required></textarea></label>
+      <button type="submit">Send</button>
+    </form>
+    <pre id="result"></pre>
+  </main>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

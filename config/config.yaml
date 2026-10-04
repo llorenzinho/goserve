@@ -1,0 +1,84 @@
+# goserve configuration.
+#
+# Every key can be overridden by an environment variable: prefix GOSERVE_,
+# nested keys joined with "_". Example: email.smtp.host -> GOSERVE_EMAIL_SMTP_HOST.
+#
+# A config file is optional; the server runs on defaults + env vars alone.
+
+server:
+  host: ""            # empty binds all interfaces
+  port: 8080
+  read_timeout: 15s
+  read_header_timeout: 5s
+  write_timeout: 15s
+  idle_timeout: 60s
+  shutdown_timeout: 10s
+
+logger:
+  level: info         # debug | info | warn | error
+  format: json        # json | text
+
+spa:
+  # How to serve the SPA: local | s3 | gcs | proxy
+  mode: local
+  index_document: index.html
+  cache_ttl: 60s      # in-memory cache TTL (0 disables)
+
+  local:
+    dir: dev/sample-spa
+
+  s3:
+    bucket: ""        # required when mode = s3
+    region: us-east-1
+    endpoint: ""      # S3-compatible endpoint (LocalStack/MinIO)
+    use_path_style: false
+    access_key: ""
+    secret_key: ""
+
+  gcs:
+    bucket: ""        # required when mode = gcs
+    endpoint: ""      # emulator endpoint (optional)
+    credentials_file: ""
+
+  proxy:
+    url: ""           # required when mode = proxy, e.g. https://app.example.com
+    flush_interval: 0s
+
+email:
+  # How to send emails: log | smtp | resend
+  adapter: log
+  from: "goserve <no-reply@example.com>"
+
+  smtp:
+    host: localhost
+    port: 1025
+    username: ""
+    password: ""
+    insecure_skip_verify: false
+
+  resend:
+    api_key: ""       # required when adapter = resend
+    base_url: https://api.resend.com
+
+usage:
+  # Rate-limiting strategy: ip | cookie | ip-and-cookie.
+  #   ip            - one budget per client IP (hardest to bypass)
+  #   cookie        - one budget per signed browser cookie (rotatable)
+  #   ip-and-cookie - BOTH budgets enforced; the stricter one governs (default)
+  strategy: ip-and-cookie
+  # Max requests per client per window.
+  max_sends_per_window: 5
+  window: 1h
+  # Hard cap on recipients allowed in a single email request.
+  max_recipients_per_request: 50
+  cookie_name: gs_id
+  # HMAC secret used to sign client cookies. REQUIRED for cookie and
+  # ip-and-cookie strategies (the server fails fast when it is missing).
+  # This value is for local development only: override with
+  # GOSERVE_USAGE_COOKIE_SECRET in production.
+  cookie_secret: "dev-insecure-secret-change-me"
+  cookie_ttl: 720h
+  cookie_secure: true   # set false for plain-HTTP dev/staging
+  # IPs/CIDRs allowed to set X-Forwarded-For. Empty = never trust the header.
+  # Example: ["10.0.0.0/8", "203.0.113.4"]
+  trusted_proxies: []

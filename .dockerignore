@@ -1,0 +1,10 @@
+.git
+.gitignore
+bin/
+tmp/
+coverage.out
+build-errors.log
+.idea
+.vscode
+*.md
+deploy/

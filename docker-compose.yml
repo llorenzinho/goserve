@@ -1,0 +1,71 @@
+name: goserve
+
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    image: goserve:dev
+    command: air -c .air.toml
+    working_dir: /app
+    # Run as the host user so hot-reloaded files keep sane ownership.
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+      GOCACHE: /tmp/go-build-cache
+      GOSERVE_CONFIG: /app/config/config.yaml
+      GOSERVE_LOG_LEVEL: debug
+      GOSERVE_SPA_MODE: s3
+      GOSERVE_SPA_S3_BUCKET: spa-assets
+      GOSERVE_SPA_S3_REGION: us-east-1
+      GOSERVE_SPA_S3_ENDPOINT: http://localstack:4566
+      GOSERVE_SPA_S3_USE_PATH_STYLE: "true"
+      GOSERVE_EMAIL_ADAPTER: smtp
+      GOSERVE_EMAIL_FROM: "goserve dev <dev@example.com>"
+      GOSERVE_EMAIL_SMTP_HOST: mailpit
+      GOSERVE_EMAIL_SMTP_PORT: "1025"
+      GOSERVE_USAGE_COOKIE_SECURE: "false"
+      # Dev-only cookie signing secret (config.yaml already carries one; explicit
+      # here so the stack never depends on a committed file value).
+      GOSERVE_USAGE_COOKIE_SECRET: "dev-insecure-secret-change-me"
+      GOSERVE_USAGE_STRATEGY: ip-and-cookie
+    volumes:
+      - .:/app
+      - gomod:/tmp/go/pkg/mod
+      - gobuild:/tmp/go-build-cache
+    ports:
+      - "8080:8080"
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  # SMTP sink + Web UI (http://localhost:8025). Mailpit is the maintained
+  # successor to Mailhog and is drop-in compatible on the same ports.
+  mailpit:
+    image: axllent/mailpit:v1.22
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  # S3-compatible object storage for spa.mode = s3. On startup the init script
+  # creates the bucket and uploads dev/sample-spa.
+  localstack:
+    image: localstack/localstack:3.4.0
+    environment:
+      SERVICES: s3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - ./dev/init-s3.sh:/etc/localstack/init/ready.d/init-s3.sh
+      - ./dev/sample-spa:/sample-spa
+    ports:
+      - "4566:4566"
+
+volumes:
+  gomod:
+  gobuild:

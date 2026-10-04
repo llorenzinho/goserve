@@ -1,0 +1,108 @@
+version: "3"
+
+## goserve task runner (github.com/go-task/task)
+## Install task:  sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d
+
+vars:
+  BIN: bin/server
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  setup:
+    desc: Install development tooling (air, golangci-lint)
+    cmds:
+      - go install github.com/air-verse/air@latest
+      - go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+
+  dev:
+    desc: Start the full development stack (app + mailpit + localstack)
+    cmds:
+      - docker compose up --build
+
+  dev:down:
+    desc: Stop and remove the development stack
+    cmds:
+      - docker compose down -v
+
+  dev:logs:
+    desc: Follow development stack logs
+    cmds:
+      - docker compose logs -f
+
+  run:
+    desc: Run the server locally (defaults: local SPA dir + log email adapter)
+    cmds:
+      - go run ./cmd/server
+
+  air:
+    desc: Run with live reload locally (no docker)
+    cmds:
+      - air -c .air.toml
+
+  build:
+    desc: Build a static binary into ./bin
+    cmds:
+      - mkdir -p bin
+      - CGO_ENABLED=0 go build -trimpath -o {{.BIN}} ./cmd/server
+
+  test:
+    desc: Run all tests with the race detector and coverage
+    cmds:
+      - go test -race -cover ./...
+
+  test:short:
+    desc: Run all tests without race detector
+    cmds:
+      - go test ./...
+
+  lint:
+    desc: Lint the codebase
+    cmds:
+      - golangci-lint run ./...
+
+  fmt:
+    desc: Format code and tidy modules
+    cmds:
+      - gofmt -s -w .
+      - go mod tidy
+
+  tidy:
+    desc: Update go.mod / go.sum
+    cmds:
+      - go mod tidy
+
+  docker:build:
+    desc: Build the production image
+    cmds:
+      - docker build -t goserve:latest .
+
+  docker:run:
+    desc: Run the production image (S3 SPA via env overrides)
+    cmds:
+      - docker run --rm -p 8080:8080 goserve:latest
+
+  deploy:preview:
+    desc: Preview the Pulumi Cloud Run deployment (task deploy:preview STACK=acme)
+    vars:
+      STACK: '{{.STACK | default "prod"}}'
+    cmds:
+      - cd deploy && pulumi preview -s {{.STACK}}
+
+  deploy:up:
+    desc: Build and deploy to Cloud Run via Pulumi (task deploy:up STACK=acme)
+    vars:
+      STACK: '{{.STACK | default "prod"}}'
+    cmds:
+      - cd deploy && pulumi up -s {{.STACK}} --yes
+
+  deploy:down:
+    desc: Destroy the Pulumi Cloud Run deployment (task deploy:down STACK=acme)
+    vars:
+      STACK: '{{.STACK | default "prod"}}'
+    cmds:
+      - cd deploy && pulumi destroy -s {{.STACK}} --yes

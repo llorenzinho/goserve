@@ -1,0 +1,18 @@
+# Binaries
+/bin/
+/tmp/
+*.exe
+*.test
+
+# Build artifacts
+coverage.out
+build-errors.log
+
+# Env
+.env
+
+# Editor
+.idea/
+.vscode/
+*.swp
+.DS_Store

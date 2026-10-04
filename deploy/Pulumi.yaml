@@ -1,0 +1,9 @@
+name: goserve-deploy
+description: goserve deployment to Google Cloud Run (build, push, deploy).
+runtime: go
+config:
+  # This Pulumi program reads nothing from `pulumi config`: all deployment
+  # values come from a viper-managed, validator-checked YAML file under
+  # configs/ (selected via -config or GOSERVE_DEPLOY_CONFIG). One file per
+  # deployment; reuse for any number of projects.
+  #   pulumi up -s <name>   # with GOSERVE_DEPLOY_CONFIG=configs/<name>.yaml
