@@ -5,20 +5,24 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-
-	"goserve/internal/limiter"
 )
 
-// RateLimit enforces the per-client email send limit via the strategy-aware
-// limiter. Every request is recorded against the resolved keys (blocked
-// attempts count toward usage); a denied request responds 429 with a
-// Retry-After header and X-RateLimit-* headers.
-func RateLimit(lm *limiter.Limiter, logger *slog.Logger) func(http.Handler) http.Handler {
+// RateLimit enforces the resolved site's email send limit. Every request is
+// recorded against the site's keys (blocked attempts count toward usage); a
+// denied request responds 429 with a Retry-After header and X-RateLimit-*
+// headers. Requires the Site middleware to have resolved a site.
+func RateLimit(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			res, err := lm.Allow(r.Context(), r)
+			site, ok := SiteFrom(r.Context())
+			if !ok || site == nil {
+				logger.Error("rate limit: site not resolved")
+				http.Error(w, "rate limiting unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			res, err := site.Limiter.Allow(r.Context(), r)
 			if err != nil {
-				logger.Error("rate limit store failure", "error", err, "client_id", lm.ClientID(r))
+				logger.Error("rate limit store failure", "error", err, "client_id", site.Limiter.ClientID(r))
 				http.Error(w, "rate limiting unavailable", http.StatusServiceUnavailable)
 				return
 			}
@@ -31,7 +35,7 @@ func RateLimit(lm *limiter.Limiter, logger *slog.Logger) func(http.Handler) http
 
 			if !res.Allowed {
 				logger.Warn("email rate limit exceeded",
-					"client_id", lm.ClientID(r),
+					"client_id", site.Limiter.ClientID(r),
 					"count", res.Count,
 					"limit", res.Limit,
 					"retry_after", res.RetryAfter.String(),

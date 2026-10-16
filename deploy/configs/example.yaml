@@ -31,7 +31,7 @@ image:
 
 service:
   name: goserve                            # Cloud Run service name [a-z][-a-z0-9]*
-  min_instances: 0
+  min_instances: 0                         # scale to zero (no idle cost)
   max_instances: 5
   cpu: "1"
   memory: "256Mi"
@@ -39,6 +39,32 @@ service:
   env: {}                                  # extra GOSERVE_* env passthrough
     # GOSERVE_LOG_LEVEL: debug
 
+# ── Multi-site mode ──────────────────────────────────────────────────────────
+# When `sites` is non-empty the deployment serves one frontend per hostname.
+# Pulumi renders this list into the app config and mounts it into the container
+# (Secret Manager → /app/config/config.yaml). Requests are routed by the Host
+# header; unknown hosts get 404. Each site has its own SPA backend, email
+# adapter and rate-limit budget.
+#
+# Per-site resend API keys are injected from secrets.resend_api_key at render
+# time. The top-level spa/email/usage keys below are ignored in this mode.
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs:
+        bucket: test                      # ← placeholder: real bucket name
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    usage:
+      max_sends_per_window: 50
+      max_recipients_per_request: 10
+      window: 1h
+# ── /Multi-site mode ─────────────────────────────────────────────────────────
+
+# Single-site mode (used only when `sites` is empty): the top-level keys below
+# are deployed as environment variables.
 spa:
   mode: gcs                                # gcs | proxy | local
   bucket: ""                               # gcs: "" = create + seed from seed_dir
@@ -47,7 +73,7 @@ spa:
 
 email:
   adapter: resend                          # resend | smtp | log
-  from: "no-reply@example.com"             # required; display-name form allowed
+  from: "no-reply@example.com"             # required in single-site mode
 
 usage:
   client_ip_source: x_forwarded_for        # remote | x_forwarded_for (Cloud Run)
@@ -55,4 +81,4 @@ usage:
 # Leave empty here; supplied via GOSERVE_DEPLOY_SECRETS_* environment variables.
 secrets:
   cookie_secret: ""                        # required (rate-limit cookie signing)
-  resend_api_key: ""                       # required when email.adapter = resend
+  resend_api_key: ""                       # required when any site uses resend

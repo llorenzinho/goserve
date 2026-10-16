@@ -13,28 +13,36 @@ import (
 	"goserve/internal/config"
 	"goserve/internal/email"
 	"goserve/internal/limiter"
+	"goserve/internal/middleware"
 	"goserve/internal/ratelimit"
+	"goserve/internal/sites"
 )
 
-// newTestLimiter wraps a store with the usage settings the handler unit tests
-// exercise: ip-only strategy and a generous per-request recipient cap.
-func newTestLimiter(store ratelimit.Store) *limiter.Limiter {
-	return limiter.New(store, config.UsageConfig{
+// newTestSite builds a site bundle with the sender and store, ready to be
+// injected into a request context.
+func newTestSite(sender email.Sender, store ratelimit.Store) *sites.Site {
+	cfg := config.UsageConfig{
 		Strategy:                config.UsageStrategyIP,
 		MaxSendsPerWindow:       5,
 		MaxRecipientsPerRequest: 50,
 		Window:                  time.Hour,
 		CookieName:              "gs_id",
 		CookieSecret:            "test-secret-change-me",
-	})
+	}
+	return &sites.Site{
+		Host:    "test.example.com",
+		Sender:  sender,
+		Limiter: limiter.New(store, cfg),
+	}
 }
 
-func testHandlers(sender email.Sender, usage *limiter.Limiter) *Handlers {
-	return NewHandlers(
-		sender,
-		usage,
-		slog.New(slog.NewTextHandler(discard{}, nil)),
-	)
+// siteRequest wraps a request with the site in its context.
+func siteRequest(r *http.Request, site *sites.Site) *http.Request {
+	return r.WithContext(middleware.WithSite(r.Context(), site))
+}
+
+func testHandlers() *Handlers {
+	return NewHandlers(slog.New(slog.NewTextHandler(discard{}, nil)))
 }
 
 type discard struct{}
@@ -66,7 +74,7 @@ func (f *fakeStore) Usage(context.Context, string) (ratelimit.Result, error) { r
 func (f *fakeStore) Close() error                                            { return nil }
 
 func TestHealth(t *testing.T) {
-	h := testHandlers(&fakeSender{id: "x"}, newTestLimiter(&fakeStore{}))
+	h := testHandlers()
 	rec := httptest.NewRecorder()
 	h.Health(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
@@ -83,10 +91,11 @@ func TestHealth(t *testing.T) {
 
 func TestSendEmailHappyPath(t *testing.T) {
 	sender := &fakeSender{id: "m-1"}
-	h := testHandlers(sender, newTestLimiter(&fakeStore{}))
+	h := testHandlers()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/email", strings.NewReader(
 		`{"to":["a@example.com","Name <b@example.com>"],"subject":"Hi","text":"body"}`))
+	req = siteRequest(req, newTestSite(sender, &fakeStore{}))
 	rec := httptest.NewRecorder()
 	h.SendEmail(rec, req)
 
@@ -103,6 +112,16 @@ func TestSendEmailHappyPath(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if body["id"] != "m-1" || body["status"] != "queued" {
 		t.Errorf("body = %v", body)
+	}
+}
+
+func TestSendEmailWithoutSite(t *testing.T) {
+	h := testHandlers()
+	rec := httptest.NewRecorder()
+	h.SendEmail(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email",
+		strings.NewReader(`{"to":["a@example.com"],"subject":"x","text":"y"}`)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 without a resolved site", rec.Code)
 	}
 }
 
@@ -124,9 +143,11 @@ func TestSendEmailValidation(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			sender := &fakeSender{id: "m"}
-			h := testHandlers(sender, newTestLimiter(&fakeStore{}))
+			h := testHandlers()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/email", strings.NewReader(tc.json))
+			req = siteRequest(req, newTestSite(sender, &fakeStore{}))
 			rec := httptest.NewRecorder()
-			h.SendEmail(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email", strings.NewReader(tc.json)))
+			h.SendEmail(rec, req)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
 			}
@@ -141,10 +162,12 @@ func TestSendEmailValidation(t *testing.T) {
 }
 
 func TestSendEmailSenderError(t *testing.T) {
-	h := testHandlers(&fakeSender{err: errBoom}, newTestLimiter(&fakeStore{}))
+	h := testHandlers()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/email",
+		strings.NewReader(`{"to":["a@example.com"],"subject":"S","text":"T"}`))
+	req = siteRequest(req, newTestSite(&fakeSender{err: errBoom}, &fakeStore{}))
 	rec := httptest.NewRecorder()
-	h.SendEmail(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email",
-		strings.NewReader(`{"to":["a@example.com"],"subject":"S","text":"T"}`)))
+	h.SendEmail(rec, req)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -160,9 +183,10 @@ func TestUsageEndpoint(t *testing.T) {
 	store := &fakeStore{res: ratelimit.Result{
 		Count: 2, Limit: 5, Window: time.Hour,
 	}}
-	lm := newTestLimiter(store)
-	h := testHandlers(&fakeSender{}, lm)
+	site := newTestSite(&fakeSender{}, store)
+	h := testHandlers()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage", nil)
+	req = siteRequest(req, site)
 	rec := httptest.NewRecorder()
 	h.Usage(rec, req)
 	if rec.Code != http.StatusOK {
@@ -180,8 +204,8 @@ func TestUsageEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ClientID != lm.ClientID(req) {
-		t.Errorf("client_id = %q, want the request's rate-limit key %q", body.ClientID, lm.ClientID(req))
+	if body.ClientID != site.Limiter.ClientID(req) {
+		t.Errorf("client_id = %q, want the request's rate-limit key %q", body.ClientID, site.Limiter.ClientID(req))
 	}
 	if body.Usage.Used != 2 || body.Usage.Limit != 5 || body.Usage.Remaining != 3 || body.Usage.Window != "1h0m0s" {
 		t.Errorf("usage = %+v", body.Usage)
@@ -189,9 +213,11 @@ func TestUsageEndpoint(t *testing.T) {
 }
 
 func TestUsageEndpointRemainingClamps(t *testing.T) {
-	h := testHandlers(&fakeSender{}, newTestLimiter(&fakeStore{res: ratelimit.Result{Count: 9, Limit: 5}}))
+	h := testHandlers()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage", nil)
+	req = siteRequest(req, newTestSite(&fakeSender{}, &fakeStore{res: ratelimit.Result{Count: 9, Limit: 5}}))
 	rec := httptest.NewRecorder()
-	h.Usage(rec, httptest.NewRequest(http.MethodGet, "/api/v1/usage", nil))
+	h.Usage(rec, req)
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	usage := body["usage"].(map[string]any)

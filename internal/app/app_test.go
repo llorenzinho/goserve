@@ -14,7 +14,7 @@ import (
 	"github.com/samber/do/v2"
 
 	"goserve/internal/config"
-	"goserve/internal/ratelimit"
+	"goserve/internal/sites"
 )
 
 // testConfig builds a fully valid configuration with a temporary SPA dir.
@@ -63,8 +63,8 @@ func TestEndToEndThroughRouter(t *testing.T) {
 	t.Parallel()
 	i := newTestInjector(t)
 	mux := do.MustInvoke[*http.ServeMux](i)
-	store := do.MustInvoke[ratelimit.Store](i)
-	defer func() { _ = store.Close() }()
+	registry := do.MustInvoke[*sites.Registry](i)
+	defer func() { _ = registry.Close() }()
 
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -141,4 +141,102 @@ func TestEndToEndThroughRouter(t *testing.T) {
 
 type cookieJar struct {
 	cookies []*http.Cookie
+}
+
+// TestMultiSiteRoutesByHost deploys two sites with separate SPA directories and
+// rate-limit budgets, and verifies host-based routing plus per-site budgets.
+func TestMultiSiteRoutesByHost(t *testing.T) {
+	t.Parallel()
+	spaA := t.TempDir()
+	spaB := t.TempDir()
+	if err := os.WriteFile(filepath.Join(spaA, "index.html"), []byte("<html>site-a</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spaB, "index.html"), []byte("<html>site-b</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig(t)
+	cfg.Usage.CookieSecure = false
+	cfg.Sites = []config.SiteConfig{
+		{
+			Host:  "a.example.com",
+			SPA:   config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaA}},
+			Email: config.EmailConfig{Adapter: config.EmailAdapterLog, From: "a@example.com"},
+			Usage: config.SiteUsageConfig{MaxSendsPerWindow: 1},
+		},
+		{
+			Host:  "b.example.com",
+			SPA:   config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaB}},
+			Email: config.EmailConfig{Adapter: config.EmailAdapterLog, From: "b@example.com"},
+			Usage: config.SiteUsageConfig{MaxSendsPerWindow: 5},
+		},
+	}
+
+	i := do.New()
+	ProvideAll(i, cfg)
+	mux := do.MustInvoke[*http.ServeMux](i)
+	registry := do.MustInvoke[*sites.Registry](i)
+	defer func() { _ = registry.Close() }()
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	get := func(host, path string) (int, string) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Host = host
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	// Each host serves its own SPA.
+	if code, body := get("a.example.com", "/"); code != http.StatusOK || body != "<html>site-a</html>" {
+		t.Errorf("site a: status=%d body=%q", code, body)
+	}
+	if code, body := get("b.example.com", "/"); code != http.StatusOK || body != "<html>site-b</html>" {
+		t.Errorf("site b: status=%d body=%q", code, body)
+	}
+
+	// Unknown host is rejected everywhere.
+	if code, _ := get("unknown.example.com", "/"); code != http.StatusNotFound {
+		t.Errorf("unknown host status = %d, want 404", code)
+	}
+
+	// Per-site rate limits: site a budget 1, site b budget 5. Same IP, same
+	// cookie jar — budgets are independent per site.
+	send := func(host string, jar *cookieJar) int {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/email",
+			bytes.NewBufferString(`{"to":["x@example.com"],"subject":"Hi","text":"body"}`))
+		req.Host = host
+		req.Header.Set("Content-Type", "application/json")
+		for _, ck := range jar.cookies {
+			req.AddCookie(ck)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("send: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		jar.cookies = append(jar.cookies, resp.Cookies()...)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+
+	jarA, jarB := &cookieJar{}, &cookieJar{}
+	if code := send("a.example.com", jarA); code != http.StatusAccepted {
+		t.Errorf("site a attempt 1 = %d, want 202", code)
+	}
+	if code := send("a.example.com", jarA); code != http.StatusTooManyRequests {
+		t.Errorf("site a attempt 2 = %d, want 429 (budget 1)", code)
+	}
+	for i := 0; i < 4; i++ {
+		if code := send("b.example.com", jarB); code != http.StatusAccepted {
+			t.Errorf("site b attempt %d = %d, want 202 (budget 5)", i+1, code)
+		}
+	}
 }

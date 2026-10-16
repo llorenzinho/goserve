@@ -26,6 +26,7 @@ func newEngine() *validator.Validate {
 	})
 	mustRegister(v, "address", isEmailAddress)
 	mustRegister(v, "service_name", isServiceName)
+	mustRegister(v, "hostname", isHostname)
 	return v
 }
 
@@ -53,4 +54,24 @@ var serviceNameRegex = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 // isServiceName validates a Cloud Run service name.
 func isServiceName(fl validator.FieldLevel) bool {
 	return serviceNameRegex.MatchString(fl.Field().String())
+}
+
+// hostnameLabel matches a single DNS label.
+var hostnameLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// isHostname validates a lowercase DNS hostname (no port, no protocol).
+func isHostname(fl validator.FieldLevel) bool {
+	if fl.Field().Kind() != reflect.String {
+		return false
+	}
+	s := strings.TrimSuffix(fl.Field().String(), ".")
+	if s == "" || len(s) > 253 || s != strings.ToLower(s) {
+		return false
+	}
+	for _, label := range strings.Split(s, ".") {
+		if !hostnameLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }

@@ -5,13 +5,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"goserve/internal/config"
 	"goserve/internal/limiter"
 	"goserve/internal/ratelimit"
+	"goserve/internal/sites"
 )
 
 func testConfig() config.UsageConfig {
@@ -113,15 +113,24 @@ func (s *stubStore) Usage(_ context.Context, key string) (ratelimit.Result, erro
 
 func (s *stubStore) Close() error { return nil }
 
+// siteRequest attaches a site (with the given store) to a request context.
+func siteRequest(r *http.Request, store ratelimit.Store) *http.Request {
+	site := &sites.Site{
+		Host:    "dge.ferroeacciaio.it",
+		Limiter: limiter.New(store, testConfig()),
+	}
+	return r.WithContext(WithSite(r.Context(), site))
+}
+
 func TestRateLimitBlocksWhenExhausted(t *testing.T) {
 	store := &stubStore{res: ratelimit.Result{
 		Allowed: false, Count: 2, Limit: 2, RetryAfter: 90 * time.Second, Window: time.Hour,
 	}}
-	lm := limiter.New(store, testConfig())
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	h := RateLimit(lm, testLogger())(next)
+	h := RateLimit(testLogger())(next)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/email", nil)
+	req = siteRequest(req, store)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
@@ -135,11 +144,8 @@ func TestRateLimitBlocksWhenExhausted(t *testing.T) {
 		t.Errorf("x-ratelimit-limit = %q", got)
 	}
 	// Without a valid cookie the request anchors to the hashed IP key.
-	if store.key != lm.ClientID(req) {
-		t.Errorf("key = %q, want %q", store.key, lm.ClientID(req))
-	}
-	if !strings.HasPrefix(store.key, "ip:") {
-		t.Errorf("key = %q, want an ip: prefixed key", store.key)
+	if store.key != "ip:"+limiter.HashIP("192.0.2.1") {
+		t.Errorf("key = %q, want the hashed ip key", store.key)
 	}
 }
 
@@ -147,15 +153,101 @@ func TestRateLimitAllowsWithinBudget(t *testing.T) {
 	store := &stubStore{res: ratelimit.Result{Allowed: true, Count: 1, Limit: 2, Window: time.Hour}}
 	var passed bool
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { passed = true; w.WriteHeader(http.StatusNoContent) })
-	h := RateLimit(limiter.New(store, testConfig()), testLogger())(next)
+	h := RateLimit(testLogger())(next)
 
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/email", nil)
+	req = siteRequest(req, store)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
 	}
 	if !passed {
 		t.Error("next handler not called")
+	}
+}
+
+func TestRateLimitWithoutSiteFailsClosed(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := RateLimit(testLogger())(next)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 without a resolved site", rec.Code)
+	}
+}
+
+func TestSiteMiddlewareRoutesByHost(t *testing.T) {
+	spaCfg := config.SPAConfig{Mode: config.SPAModeLocal, Local: config.LocalConfig{Dir: t.TempDir()}}
+	emailCfg := config.EmailConfig{Adapter: config.EmailAdapterLog, From: "x@example.com"}
+	siteCfg := config.Config{
+		Usage: testConfig(),
+		SPA:   spaCfg,
+		Email: emailCfg,
+		Sites: []config.SiteConfig{
+			{Host: "dge.ferroeacciaio.it", SPA: spaCfg, Email: emailCfg},
+		},
+	}
+	reg, err := sites.Build(siteCfg, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reg.Close() }()
+
+	var gotHost string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, _ := SiteFrom(r.Context())
+		gotHost = s.Host
+		w.WriteHeader(http.StatusOK)
+	})
+	h := Site(reg, testLogger())(next)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "dge.ferroeacciaio.it"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotHost != "dge.ferroeacciaio.it" {
+		t.Errorf("status=%d host=%q", rec.Code, gotHost)
+	}
+
+	// Port and case are normalized.
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.Host = "DGE.FERROEACCIAIO.IT:8080"
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || gotHost != "dge.ferroeacciaio.it" {
+		t.Errorf("status=%d host=%q", rec2.Code, gotHost)
+	}
+
+	// Unknown host: 404, handler not reached.
+	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req3.Host = "unknown.example.com"
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusNotFound {
+		t.Errorf("unknown host status = %d, want 404", rec3.Code)
+	}
+}
+
+func TestSiteMiddlewareFallbackMatchesAnyHost(t *testing.T) {
+	spaCfg := config.SPAConfig{Mode: config.SPAModeLocal, Local: config.LocalConfig{Dir: t.TempDir()}}
+	emailCfg := config.EmailConfig{Adapter: config.EmailAdapterLog, From: "x@example.com"}
+	reg, err := sites.Build(config.Config{Usage: testConfig(), SPA: spaCfg, Email: emailCfg}, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reg.Close() }()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := Site(reg, testLogger())(next)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "anything.example.com"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("fallback mode status = %d, want 204", rec.Code)
 	}
 }
 

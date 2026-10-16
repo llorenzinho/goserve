@@ -14,23 +14,21 @@ import (
 	"github.com/go-playground/validator/v10"
 
 	"goserve/internal/email"
-	"goserve/internal/limiter"
+	"goserve/internal/middleware"
 	"goserve/internal/validate"
 )
 
 const maxEmailBody = 1 << 20 // 1 MiB
 
-// Handlers bundles the dependencies of every API route.
+// Handlers bundles the dependencies of every API route. Sender and usage
+// budget come from the site resolved by the middleware chain.
 type Handlers struct {
-	sender email.Sender
-	usage  *limiter.Limiter
 	logger *slog.Logger
 }
 
-// NewHandlers wires the API surface. The limiter provides identity, usage
-// reporting and the per-request recipient cap.
-func NewHandlers(sender email.Sender, usage *limiter.Limiter, logger *slog.Logger) *Handlers {
-	return &Handlers{sender: sender, usage: usage, logger: logger}
+// NewHandlers wires the API surface.
+func NewHandlers(logger *slog.Logger) *Handlers {
+	return &Handlers{logger: logger}
 }
 
 // sendEmailRequest is the accepted JSON payload for POST /api/v1/email. Its
@@ -49,8 +47,15 @@ func (h *Handlers) Health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
-// SendEmail validates and dispatches an email through the configured sender.
+// SendEmail validates and dispatches an email through the resolved site's
+// sender, enforcing the site's per-request recipient cap.
 func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
+	site, ok := middleware.SiteFrom(r.Context())
+	if !ok || site == nil {
+		http.Error(w, "site not resolved", http.StatusServiceUnavailable)
+		return
+	}
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxEmailBody))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
@@ -61,7 +66,7 @@ func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if n := h.usage.MaxRecipientsPerRequest(); len(req.To) > n {
+	if n := site.Limiter.MaxRecipientsPerRequest(); len(req.To) > n {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("to: too many recipients (max %d)", n))
 		return
 	}
@@ -77,7 +82,7 @@ func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
 		Text:    req.Text,
 		HTML:    req.HTML,
 	}
-	id, err := h.sender.Send(ctx, msg)
+	id, err := site.Sender.Send(ctx, msg)
 	if err != nil {
 		h.logger.Error("email send failed", "error", err, "to", msg.To)
 		writeJSONError(w, http.StatusBadGateway, "failed to send email")
@@ -88,10 +93,15 @@ func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "id": id})
 }
 
-// Usage reports the current email usage for the identified client.
+// Usage reports the current email usage for the resolved site and client.
 func (h *Handlers) Usage(w http.ResponseWriter, r *http.Request) {
-	clientID := h.usage.ClientID(r)
-	res, err := h.usage.Usage(r.Context(), r)
+	site, ok := middleware.SiteFrom(r.Context())
+	if !ok || site == nil {
+		http.Error(w, "site not resolved", http.StatusServiceUnavailable)
+		return
+	}
+	clientID := site.Limiter.ClientID(r)
+	res, err := site.Limiter.Usage(r.Context(), r)
 	if err != nil {
 		h.logger.Error("usage query failed", "error", err, "client_id", clientID)
 		writeJSONError(w, http.StatusServiceUnavailable, "usage store unavailable")

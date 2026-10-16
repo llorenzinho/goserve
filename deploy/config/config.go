@@ -56,6 +56,13 @@ type Config struct {
 	Email   EmailConfig   `mapstructure:"email"`
 	Usage   UsageConfig   `mapstructure:"usage"`
 	Secrets SecretsConfig `mapstructure:"secrets"`
+
+	// Sites lists the per-host site configurations (raw, rendered verbatim
+	// into the app config). When set, the rendered app config is mounted into
+	// the container and requests are routed by hostname; the top-level
+	// spa/email keys are ignored. A list (not a map) because viper flattens
+	// dotted keys on unmarshal.
+	Sites []map[string]any `mapstructure:"sites"`
 }
 
 // ImageConfig identifies the container image deployed to Cloud Run.
@@ -88,10 +95,11 @@ type SPAConfig struct {
 	ProxyURL string `mapstructure:"proxy_url" validate:"omitempty,url"`
 }
 
-// EmailConfig selects the email adapter of the deployed service.
+// EmailConfig selects the email adapter of the deployed service (single-site
+// mode only; required when no sites are configured).
 type EmailConfig struct {
 	Adapter string `mapstructure:"adapter" validate:"required,oneof=resend smtp log"`
-	From    string `mapstructure:"from" validate:"required,address"`
+	From    string `mapstructure:"from" validate:"omitempty,address"`
 }
 
 // UsageConfig tunes rate limiting inside the deployed service.
@@ -164,16 +172,50 @@ func init() {
 }
 
 // validateConfigStruct enforces the cross-field rules mirrored from the app:
-// proxy mode needs a target, the resend adapter needs an API key, and a cookie
-// secret is always required so the deployed service starts under the default
-// ip-and-cookie strategy.
+// in single-site mode the sender needs a from address and a target, in
+// multi-site mode each site needs a valid, unique hostname. The cookie secret
+// is always required so the deployed service starts under the default
+// ip-and-cookie strategy; the resend key is required whenever the deployed
+// sites use the resend adapter.
 func validateConfigStruct(sl validator.StructLevel) {
 	c := sl.Current().Interface().(Config)
-	if c.SPA.Mode == SPAModeProxy && c.SPA.ProxyURL == "" {
-		sl.ReportError(c.SPA.ProxyURL, "SPA.ProxyURL", "spa.proxy_url", "required", "spa.mode = proxy")
+	// replaced by field-level via engine.Struct(c)?? No - Instance() unwraps pointer.
+
+	seen := make(map[string]struct{}, len(c.Sites))
+	needsResendKey := false
+	for i, site := range c.Sites {
+		host, _ := site["host"].(string)
+		if err := engine.Var(host, "hostname"); err != nil {
+			sl.ReportError(host, fmt.Sprintf("Sites[%d].Host", i), "sites.host", "hostname", host)
+		}
+		if host != "" {
+			if _, dup := seen[host]; dup {
+				sl.ReportError(host, fmt.Sprintf("Sites[%d].Host", i), "sites.host", "unique", host)
+			}
+			seen[host] = struct{}{}
+		}
+		if email, ok := site["email"].(map[string]any); ok {
+			if adapter, _ := email["adapter"].(string); adapter == EmailAdapterResend {
+				needsResendKey = true
+			}
+		}
 	}
-	if c.Email.Adapter == EmailAdapterResend && c.Secrets.ResendAPIKey == "" {
-		sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "email.adapter = resend")
+	if needsResendKey && c.Secrets.ResendAPIKey == "" {
+		sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "a site uses the resend adapter")
+	}
+
+	// Single-site (fallback) mode: the top-level spa/email keys are deployed
+	// as environment variables.
+	if len(c.Sites) == 0 {
+		if c.SPA.Mode == SPAModeProxy && c.SPA.ProxyURL == "" {
+			sl.ReportError(c.SPA.ProxyURL, "SPA.ProxyURL", "spa.proxy_url", "required", "spa.mode = proxy")
+		}
+		if c.Email.Adapter == EmailAdapterResend && c.Secrets.ResendAPIKey == "" {
+			sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "email.adapter = resend")
+		}
+		if c.Email.From == "" {
+			sl.ReportError(c.Email.From, "Email.From", "email.from", "required", "single-site mode")
+		}
 	}
 	if c.Secrets.CookieSecret == "" {
 		sl.ReportError(c.Secrets.CookieSecret, "Secrets.CookieSecret", "secrets.cookie_secret", "required", "default ip-and-cookie strategy")

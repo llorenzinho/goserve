@@ -62,3 +62,31 @@ func TestIPPrefixValidator(t *testing.T) {
 		}
 	}
 }
+
+func TestHostnameValidator(t *testing.T) {
+	tt := []struct {
+		value string
+		ok    bool
+	}{
+		{"dge.ferroeacciaio.it", true},
+		{"a.example.co.uk", true},
+		{"dge.ferroeacciaio.it.", true},
+		{"sub-1.example.com", true},
+		{"", false},
+		{"UPPER.example.com", false},
+		{"Not-A-Host!", false},
+		{"-bad.example.com", false},
+		{"bad-.example.com", false},
+		{"https://example.com", false},
+		{"example.com:8080", false},
+	}
+	for _, tc := range tt {
+		err := Engine.Var(tc.value, "hostname")
+		if tc.ok && err != nil {
+			t.Errorf("Var(%q, hostname) = %v, want ok", tc.value, err)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("Var(%q, hostname) = nil, want error", tc.value)
+		}
+	}
+}

@@ -21,6 +21,7 @@ internal/email        email sending: log | smtp | resend
 internal/api          HTTP handlers: health, email, usage
 internal/middleware   request-id, access log, recovery, client cookie, rate limit
 internal/limiter      strategy-aware identity + rate-limit enforcement (IP & signed cookie)
+internal/sites        per-host tenant registry (multi-site: SPA/email/limits per hostname)
 internal/token        HMAC-signed cookie tokens (client can't forge identity)
 internal/ratelimit    Store interface + in-memory sliding window
 deploy/               Pulumi program: build → push → Cloud Run (one config per project)
@@ -102,6 +103,40 @@ When the budget is exhausted, `POST /api/v1/email` returns `429` with `Retry-Aft
 > **Production:** set `GOSERVE_USAGE_COOKIE_SECRET` to a long random value. The server fails fast at startup if the strategy uses cookies and no secret is configured.
 
 Behind Cloud Run, set `GOSERVE_USAGE_CLIENT_IP_SOURCE=x_forwarded_for` so rate limiting keys on the real caller IP (Cloud Run appends it last to `X-Forwarded-For`).
+
+## Multi-site (one service, many hostnames)
+
+`goserve` can act as a **multi-tenant origin** for similar frontend projects:
+the `Host` header selects the site configuration, and each site gets its own
+SPA backend, email adapter and rate-limit budget. Unknown hosts get `404`.
+
+```yaml
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs: { bucket: test }          # ← real bucket name
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    usage:
+      max_sends_per_window: 50
+      max_recipients_per_request: 10
+      window: 1h
+```
+
+- Routing: middleware resolves `r.Host` (lowercase, port stripped) → site; SPA
+  handler, `POST /api/v1/email` and `GET /api/v1/usage` use that site's sender,
+  fetcher and budget.
+- Rate limits are **per site** (independent budgets); identity/cookie settings
+  stay global.
+- When `sites` is empty the top-level `spa`/`email`/`usage` keys serve as a
+  single site matching any host (legacy behavior).
+- On Cloud Run, Pulumi renders the `sites` block into the app config, stores it
+  in Secret Manager and mounts it at `/app/config/config.yaml`.
+- DNS is managed outside this repo; the hostname must reach the container with
+  its `Host` header intact (direct DNS, Cloudflare, or a Cloud Run domain
+  mapping).
 
 ## Deploy to Cloud Run (Pulumi + GitHub Actions)
 

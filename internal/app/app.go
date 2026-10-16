@@ -11,13 +11,10 @@ import (
 
 	"goserve/internal/api"
 	"goserve/internal/config"
-	"goserve/internal/email"
-	"goserve/internal/limiter"
 	"goserve/internal/logger"
 	"goserve/internal/middleware"
-	"goserve/internal/ratelimit"
 	"goserve/internal/server"
-	"goserve/internal/spa"
+	"goserve/internal/sites"
 )
 
 // ProvideAll registers every service of the application into the injector.
@@ -31,33 +28,17 @@ func ProvideAll(i *do.RootScope, cfg config.Config) {
 		return logger.New(c.Logger), nil
 	})
 
-	// Email sender adapter, chosen by email.adapter.
-	do.Provide(i, func(i do.Injector) (email.Sender, error) {
+	// Tenant sites registry: per-host SPA handler, email sender and limiter
+	// (single-site fallback when sites is empty).
+	do.Provide(i, func(i do.Injector) (*sites.Registry, error) {
 		c := do.MustInvoke[config.Config](i)
 		l := do.MustInvoke[*slog.Logger](i)
-		return email.NewSender(c.Email, l)
+		return sites.Build(c, l)
 	})
 
-	// Rate limit / usage store.
-	do.Provide(i, func(i do.Injector) (ratelimit.Store, error) {
-		c := do.MustInvoke[config.Config](i)
-		return ratelimit.NewMemoryStore(c.Usage)
-	})
-
-	// Strategy-aware rate-limit enforcer (identity resolution + policy).
-	do.Provide(i, func(i do.Injector) (*limiter.Limiter, error) {
-		c := do.MustInvoke[config.Config](i)
-		store := do.MustInvoke[ratelimit.Store](i)
-		return limiter.New(store, c.Usage), nil
-	})
-
-	// API handlers.
+	// API handlers (resolve the site per request).
 	do.Provide(i, func(i do.Injector) (*api.Handlers, error) {
-		return api.NewHandlers(
-			do.MustInvoke[email.Sender](i),
-			do.MustInvoke[*limiter.Limiter](i),
-			do.MustInvoke[*slog.Logger](i),
-		), nil
+		return api.NewHandlers(do.MustInvoke[*slog.Logger](i)), nil
 	})
 
 	// HTTP router, wiring middleware and the SPA handler.
@@ -65,8 +46,9 @@ func ProvideAll(i *do.RootScope, cfg config.Config) {
 		c := do.MustInvoke[config.Config](i)
 		l := do.MustInvoke[*slog.Logger](i)
 		h := do.MustInvoke[*api.Handlers](i)
-		lm := do.MustInvoke[*limiter.Limiter](i)
+		reg := do.MustInvoke[*sites.Registry](i)
 
+		site := middleware.Site(reg, l)
 		clientID := middleware.ClientID(c.Usage, l)
 		base := []func(http.Handler) http.Handler{
 			middleware.RequestID,
@@ -78,18 +60,17 @@ func ProvideAll(i *do.RootScope, cfg config.Config) {
 		mux.HandleFunc("GET /healthz", h.Health)
 		mux.Handle("POST /api/v1/email", middleware.Chain(
 			http.HandlerFunc(h.SendEmail),
-			append(base, clientID, middleware.RateLimit(lm, l))...,
+			append(base, site, clientID, middleware.RateLimit(l))...,
 		))
 		mux.Handle("GET /api/v1/usage", middleware.Chain(
 			http.HandlerFunc(h.Usage),
-			append(base, clientID)...,
+			append(base, site, clientID)...,
 		))
 
-		spaHandler, err := spa.Build(c.SPA, l)
-		if err != nil {
-			return nil, err
-		}
-		mux.Handle("/", middleware.Chain(spaHandler, base...))
+		mux.Handle("/", middleware.Chain(
+			http.HandlerFunc(reg.ServeHTTP),
+			append(base, site)...,
+		))
 		return mux, nil
 	})
 

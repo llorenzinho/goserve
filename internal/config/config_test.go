@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +247,127 @@ func TestLoadInvalidClientIPSourceFails(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unknown usage.client_ip_source") {
 		t.Errorf("error = %q, want unknown client_ip_source message", err)
+	}
+}
+
+// writeConfigFile writes a deployment config to a temp file for GOSERVE_CONFIG.
+func writeConfigFile(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadSites(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs:
+        bucket: test
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+      resend:
+        api_key: re_123
+    usage:
+      max_sends_per_window: 50
+      max_recipients_per_request: 10
+      window: 30m
+`))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if len(cfg.Sites) != 1 {
+		t.Fatalf("sites = %+v, want 1 site", cfg.Sites)
+	}
+	site := cfg.Sites[0]
+	if site.Host != "dge.ferroeacciaio.it" {
+		t.Errorf("host = %q", site.Host)
+	}
+	if site.SPA.Mode != SPAModeGCS || site.SPA.GCS.Bucket != "test" {
+		t.Errorf("spa = %+v", site.SPA)
+	}
+	if site.Email.From != "dge <no-reply@dge.ferroeacciaio.it>" || site.Email.Resend.APIKey != "re_123" {
+		t.Errorf("email = %+v", site.Email)
+	}
+	if site.Usage.MaxSendsPerWindow != 50 || site.Usage.MaxRecipientsPerRequest != 10 || site.Usage.Window != 30*time.Minute {
+		t.Errorf("usage = %+v", site.Usage)
+	}
+}
+
+func TestLoadSitesInvalidHostname(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: "Not-A-Host!"
+    spa: { mode: local, local: { dir: dev } }
+    email: { adapter: log, from: "a@b.c" }
+`))
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded with an invalid hostname")
+	}
+	if !strings.Contains(err.Error(), "hostname") {
+		t.Errorf("error = %q, want hostname message", err)
+	}
+}
+
+func TestLoadSitesDuplicateHost(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: dge.ferroeacciaio.it
+    spa: { mode: local, local: { dir: dev } }
+    email: { adapter: log, from: "a@b.c" }
+  - host: dge.ferroeacciaio.it
+    spa: { mode: local, local: { dir: dev } }
+    email: { adapter: log, from: "a@b.c" }
+`))
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded with duplicate site hosts")
+	}
+	if !strings.Contains(err.Error(), "duplicate site hostname") {
+		t.Errorf("error = %q, want duplicate hostname message", err)
+	}
+}
+
+func TestLoadSitesGCSRequiresBucket(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: dge.ferroeacciaio.it
+    spa: { mode: gcs }
+    email: { adapter: log, from: "a@b.c" }
+`))
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded with a gcs site without a bucket")
+	}
+	if !strings.Contains(err.Error(), "gcs.bucket") {
+		t.Errorf("error = %q, want gcs bucket message", err)
+	}
+}
+
+func TestLoadSitesResendRequiresKey(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: dge.ferroeacciaio.it
+    spa: { mode: gcs, gcs: { bucket: test } }
+    email: { adapter: resend, from: "a@b.c" }
+`))
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded with a resend site without an api key")
+	}
+	if !strings.Contains(err.Error(), "resend.api_key") {
+		t.Errorf("error = %q, want resend api key message", err)
 	}
 }

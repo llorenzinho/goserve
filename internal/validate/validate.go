@@ -8,6 +8,8 @@ import (
 	"net/mail"
 	"net/netip"
 	"reflect"
+	"regexp"
+	"strings"
 
 	"github.com/go-playground/validator/v10"
 )
@@ -23,6 +25,9 @@ func newEngine() *validator.Validate {
 		panic(err)
 	}
 	if err := v.RegisterValidation("ip_prefix", isIPPrefix); err != nil {
+		panic(err)
+	}
+	if err := v.RegisterValidation("hostname", isHostname); err != nil {
 		panic(err)
 	}
 	return v
@@ -55,4 +60,27 @@ func isIPPrefix(fl validator.FieldLevel) bool {
 		return true
 	}
 	return false
+}
+
+// hostnameLabel matches a single DNS label: lowercase letters, digits and
+// hyphens, starting and ending alphanumeric.
+var hostnameLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// isHostname validates a lowercase DNS hostname (no port, no protocol), e.g.
+// "dge.ferroeacciaio.it". Used for the sites map keys.
+func isHostname(fl validator.FieldLevel) bool {
+	f := fl.Field()
+	if f.Kind() != reflect.String {
+		return false
+	}
+	s := strings.TrimSuffix(f.String(), ".")
+	if s == "" || len(s) > 253 || s != strings.ToLower(s) {
+		return false
+	}
+	for _, label := range strings.Split(s, ".") {
+		if !hostnameLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }

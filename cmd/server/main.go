@@ -17,7 +17,7 @@ import (
 	"goserve/internal/app"
 	"goserve/internal/config"
 	"goserve/internal/logger"
-	"goserve/internal/ratelimit"
+	"goserve/internal/sites"
 )
 
 func main() {
@@ -45,8 +45,8 @@ func run() error {
 	app.ProvideAll(injector, cfg)
 
 	srv := do.MustInvoke[*http.Server](injector)
-	store := do.MustInvoke[ratelimit.Store](injector)
-	defer func() { _ = store.Close() }()
+	registry := do.MustInvoke[*sites.Registry](injector)
+	defer func() { _ = registry.Close() }()
 
 	// Run the listener in the background, surfacing fatal errors on a channel.
 	serverErr := make(chan error, 1)

@@ -103,6 +103,82 @@ func TestLoadMissingFile(t *testing.T) {
 	}
 }
 
+func TestLoadSitesMode(t *testing.T) {
+	body := `
+project: my-gcp-project
+region: europe-west1
+image:
+  ref: europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:abc
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs:
+        bucket: test
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    usage:
+      max_sends_per_window: 50
+secrets:
+  cookie_secret: x
+  resend_api_key: re_123
+`
+	// email.from at the top level is NOT required in sites mode.
+	cfg, err := Load(writeDeployConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if len(cfg.Sites) != 1 {
+		t.Fatalf("sites = %+v, want 1 site", cfg.Sites)
+	}
+	if host, _ := cfg.Sites[0]["host"].(string); host != "dge.ferroeacciaio.it" {
+		t.Errorf("host = %q", host)
+	}
+}
+
+func TestLoadSitesInvalidHostname(t *testing.T) {
+	body := `
+project: p
+region: r
+image:
+  ref: europe-west1-docker.pkg.dev/p/r/goserve@sha256:abc
+sites:
+  - host: "Not-A-Host!"
+secrets:
+  cookie_secret: x
+  resend_api_key: y
+`
+	_, err := Load(writeDeployConfig(t, body))
+	if err == nil {
+		t.Fatal("Load() succeeded with an invalid site hostname")
+	}
+	if !strings.Contains(err.Error(), "hostname") {
+		t.Errorf("error = %q, want hostname message", err)
+	}
+}
+
+func TestLoadSitesResendNeedsKey(t *testing.T) {
+	body := `
+project: p
+region: r
+image:
+  ref: europe-west1-docker.pkg.dev/p/r/goserve@sha256:abc
+sites:
+  - host: dge.ferroeacciaio.it
+    email: { adapter: resend }
+secrets:
+  cookie_secret: x
+`
+	_, err := Load(writeDeployConfig(t, body))
+	if err == nil {
+		t.Fatal("Load() succeeded with a resend site but no api key")
+	}
+	if !strings.Contains(err.Error(), "secrets.resend_api_key is required") {
+		t.Errorf("error = %q, want resend key message", err)
+	}
+}
+
 func TestLoadValidation(t *testing.T) {
 	tt := []struct {
 		name string

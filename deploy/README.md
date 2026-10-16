@@ -20,6 +20,45 @@ git tag v1.2.3 && git push origin v1.2.3
                 (state backend: gs://<bucket>)
 ```
 
+## Multi-site mode (one service, many hostnames)
+
+When the deployment config lists `sites`, goserve acts as a **multi-tenant
+origin**: each hostname serves its own frontend from its own GCS bucket, with
+its own email sender and its own rate-limit budget. Requests are routed by the
+`Host` header; unknown hosts get `404`.
+
+```yaml
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs: { bucket: test }             # ← real bucket name
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    usage:
+      max_sends_per_window: 50
+      max_recipients_per_request: 10
+      window: 1h
+```
+
+In this mode Pulumi renders the sites into the **app config**, stores it in
+Secret Manager and mounts it into the container at
+`/app/config/config.yaml` (`GOSERVE_CONFIG`). The buckets must already exist —
+Pulumi only grants `storage.objectViewer` to the service account (it never
+creates or seeds buckets in multi-site mode). The per-site Resend API key is
+injected into the rendered config from `secrets.resend_api_key`.
+
+**DNS**: the service routes on the `Host` header. Point your DNS (directly,
+through Cloudflare, or via a Cloud Run domain mapping managed outside this
+repo) at the Cloud Run URL so the original hostname reaches the container.
+Without a custom hostname you can test with `curl -H "Host: dge.ferroeacciaio.it" https://<service>.run.app/`.
+
+Honest note: this is a multi-tenant **origin**, not a CDN (no edge caching).
+Add Cloud CDN in front later if you need edge cache.
+
+---
+
 ## Prerequisites
 
 - A **GitHub repository** with this code pushed to it (see step 1).
@@ -181,6 +220,7 @@ All keys are validated with go-playground/validator and laid over with
 | `project` | GCP project id | — (required) | |
 | `region` | GCP region | — (required) | |
 | `image.ref` | full Artifact Registry image reference (e.g. `…/goserve@sha256:…`) | — (required) | |
+| `sites` | list of tenant sites (`host` + `spa`/`email`/`usage`) — multi-site mode | `[]` | |
 | `service.name` | Cloud Run service name `[a-z][-a-z0-9]*` | `goserve` | |
 | `service.min_instances` | min instances — **`0` = scale to zero, no idle cost** | `0` | |
 | `service.max_instances` | max instances (≥ min) | `5` | |
@@ -188,15 +228,15 @@ All keys are validated with go-playground/validator and laid over with
 | `service.memory` | memory limit | `256Mi` | |
 | `service.public` | allow unauthenticated `https` access | `true` | |
 | `service.env` | extra `GOSERVE_*` env vars passed through | `{}` | |
-| `spa.mode` | `gcs` \| `proxy` \| `local` | `gcs` | |
-| `spa.bucket` | existing bucket to use (empty = create + seed) | `""` | |
+| `spa.mode` | `gcs` \| `proxy` \| `local` (single-site mode) | `gcs` | |
+| `spa.bucket` | existing bucket to use (empty = create + seed, single-site only) | `""` | |
 | `spa.seed_dir` | directory uploaded into a created bucket | `../dev/sample-spa` | |
-| `spa.proxy_url` | required when `spa.mode = proxy` | `""` | |
-| `email.adapter` | `resend` \| `smtp` \| `log` | `resend` | |
-| `email.from` | sender address (display-name allowed) | — (required) | |
+| `spa.proxy_url` | required when `spa.mode = proxy` (single-site) | `""` | |
+| `email.adapter` | `resend` \| `smtp` \| `log` (single-site mode) | `resend` | |
+| `email.from` | sender address (single-site mode only) | `""` | |
 | `usage.client_ip_source` | `remote` \| `x_forwarded_for` | `x_forwarded_for` | |
 | `secrets.cookie_secret` | rate-limit cookie signing secret | — (required) | ✔ |
-| `secrets.resend_api_key` | required when `email.adapter = resend` | `""` | ✔ |
+| `secrets.resend_api_key` | required when any site uses `resend` | `""` | ✔ |
 
 Secrets go into **Secret Manager** and are injected into Cloud Run as
 `GOSERVE_USAGE_COOKIE_SECRET` / `GOSERVE_EMAIL_RESEND_API_KEY` through

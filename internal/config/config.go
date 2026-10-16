@@ -70,6 +70,32 @@ type Config struct {
 	SPA    SPAConfig    `mapstructure:"spa"`
 	Email  EmailConfig  `mapstructure:"email"`
 	Usage  UsageConfig  `mapstructure:"usage"`
+
+	// Sites lists the per-host site configurations. When set, requests are
+	// routed by the Host header and unknown hosts are rejected; each site
+	// serves its own SPA backend, email adapter and usage budget. When empty,
+	// the top-level spa/email/usage keys serve as a single site matching any
+	// host (legacy behavior).
+	//
+	// A list (not a map) because viper flattens dotted keys on unmarshal.
+	Sites []SiteConfig `mapstructure:"sites" validate:"omitempty,dive"`
+}
+
+// SiteConfig is the per-host configuration of one tenant site.
+type SiteConfig struct {
+	Host  string          `mapstructure:"host" validate:"required,hostname"`
+	SPA   SPAConfig       `mapstructure:"spa"`
+	Email EmailConfig     `mapstructure:"email"`
+	Usage SiteUsageConfig `mapstructure:"usage"`
+}
+
+// SiteUsageConfig overrides the global usage budget for a single site. Zero
+// values inherit the global usage configuration.
+type SiteUsageConfig struct {
+	MaxSendsPerWindow       int           `mapstructure:"max_sends_per_window" validate:"omitempty,gte=1"`
+	MaxRecipientsPerRequest int           `mapstructure:"max_recipients_per_request" validate:"omitempty,gte=1"`
+	Window                  time.Duration `mapstructure:"window" validate:"omitempty,gt=0"`
+	ClientIPSource          string        `mapstructure:"client_ip_source" validate:"omitempty,oneof=remote x_forwarded_for"`
 }
 
 // ServerConfig controls the HTTP listener.
@@ -290,6 +316,20 @@ func init() {
 	registerStructValidation(validateSPAConfig, SPAConfig{})
 	registerStructValidation(validateEmailConfig, EmailConfig{})
 	registerStructValidation(validateUsageConfig, UsageConfig{})
+	registerStructValidation(validateSitesConfig, Config{})
+}
+
+// validateSitesConfig enforces unique site hostnames.
+func validateSitesConfig(sl validator.StructLevel) {
+	c := sl.Current().Interface().(Config)
+	seen := make(map[string]struct{}, len(c.Sites))
+	for i, s := range c.Sites {
+		host := strings.ToLower(strings.TrimSuffix(s.Host, "."))
+		if _, dup := seen[host]; dup {
+			sl.ReportError(s.Host, "Host", "host", "unique", fmt.Sprintf("site %d duplicates host %q", i, host))
+		}
+		seen[host] = struct{}{}
+	}
 }
 
 func registerStructValidation(fn validator.StructLevelFunc, typ any) {
@@ -410,6 +450,10 @@ func humanizeFieldError(fe validator.FieldError) error {
 		return fmt.Errorf("unknown usage.strategy %q (supported: ip, cookie, ip-and-cookie)", fe.Value())
 	case fe.Field() == "ClientIPSource":
 		return fmt.Errorf("unknown usage.client_ip_source %q (supported: remote, x_forwarded_for)", fe.Value())
+	case fe.Tag() == "hostname":
+		return fmt.Errorf("invalid site hostname %q (use a lowercase DNS name, e.g. dge.ferroeacciaio.it)", fe.Value())
+	case fe.Tag() == "unique":
+		return fmt.Errorf("duplicate site hostname %q", fe.Value())
 	case fe.Tag() == "ip_prefix":
 		return errors.New("usage.trusted_proxies must contain only IP addresses or CIDR prefixes")
 	default:
