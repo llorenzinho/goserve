@@ -130,20 +130,13 @@ gcloud iam service-accounts create "$SA" \
   --project="$PROJECT" --display-name="GitHub Actions deployer" || true
 SA_EMAIL="$SA@$PROJECT.iam.gserviceaccount.com"
 
-# Roles the pipeline needs (Pulumi creates resources and grants IAM).
-for role in \
-  roles/run.admin \
-  roles/artifactregistry.admin \
-  roles/secretmanager.admin \
-  roles/storage.admin \
-  roles/iam.serviceAccountAdmin \
-  roles/iam.serviceAccountUser \
-  roles/logging.logWriter \
-  roles/resourcemanager.projectIamAdmin \
-  roles/serviceusage.serviceUsageAdmin; do
-  gcloud projects add-iam-policy-binding "$PROJECT" \
-    --member="serviceAccount:$SA_EMAIL" --role="$role" --condition=None --quiet
-done
+# The pipeline only builds and pushes images, so the sole access it needs is
+# write on the Artifact Registry repository (scoped, not project-wide).
+# `$AR_REPOSITORY` / `$GCP_REGION` are the values from step 6.
+gcloud artifacts repositories add-iam-policy-binding "$AR_REPOSITORY" \
+  --project="$PROJECT" --location="$GCP_REGION" \
+  --member="serviceAccount:$SA_EMAIL" \
+  --role="roles/artifactregistry.writer" --condition=None --quiet
 
 # Allow GitHub's pool to impersonate the deployer (scoped to this repo).
 gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
@@ -177,16 +170,9 @@ echo "PULUMI_STATE_BUCKET = gs://<your-state-bucket>"
 | `WIF_PROVIDER` | step 3 output | `projects/12345/locations/global/workloadIdentityPools/github-pool/providers/github-provider` |
 | `WIF_SERVICE_ACCOUNT` | step 4 output | `github-actions@my-project.iam.gserviceaccount.com` |
 
-The pipeline only pushes images, so the deployer service account needs write
-access to the Artifact Registry repository (plus the WIF binding). Pulumi state
-and deploy secrets are used only by local manual deploys, not by CI.
-
-**Repository secrets (`secrets`):**
-
-| Secret | Value |
-| --- | --- |
-| `COOKIE_SECRET` | `openssl rand -hex 32` |
-| `RESEND_API_KEY` | `re_...` |
+The pipeline only builds and pushes the image, so no repository **secrets** are
+required. Deployment runs locally and takes its secrets from `GOSERVE_DEPLOY_*`
+environment variables (see [Manual deploy](#manual-deploy-the-normal-path)).
 
 ### 7. Create the deployment config
 
@@ -262,7 +248,7 @@ export PULUMI_CONFIG_PASSPHRASE="<your passphrase>"      # saved once, reused
 pulumi login gs://<state-bucket>/<prefix>
 pulumi stack init prod                                   # first time only
 
-export GOSERVE_DEPLOY_CONFIG=configs/dge.yaml
+export GOSERVE_DEPLOY_CONFIG=configs/prod.yaml
 export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:<digest>"
 export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
 export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
@@ -275,8 +261,8 @@ Or via the Taskfile from the repo root (the deploy tasks run `pulumi` inside
 `deploy/`, so the config path is still relative to `deploy/`):
 
 ```sh
-GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:preview STACK=prod
-GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:up      STACK=prod
+GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:preview STACK=prod
+GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:up      STACK=prod
 ```
 
 To build and push an image manually (e.g. to test before wiring CI):

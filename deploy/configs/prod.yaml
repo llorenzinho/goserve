@@ -1,8 +1,8 @@
-# Deployment: dge.ferroeacciaio.it (single multi-tenant site on goserve).
+# Deployment: goserve on Cloud Run (stack `prod`), single multi-tenant site.
 #
 # Deploy (image built and pushed by CI; see deploy/README.md):
-#   GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:preview STACK=prod
-#   GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:up     STACK=prod
+#   GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:preview STACK=prod
+#   GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:up     STACK=prod
 #
 # Secrets via environment (never committed):
 #   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
