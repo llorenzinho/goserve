@@ -81,6 +81,11 @@ jobs:
       - name: Configure Docker to use Artifact Registry
         run: gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
 
+      # The default `docker` driver cannot export the build cache; the
+      # `docker-container` driver created here can (enables cache-to: type=gha).
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build and push container image
         id: build
         uses: docker/build-push-action@v6
