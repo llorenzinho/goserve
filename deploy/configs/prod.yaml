@@ -20,7 +20,7 @@ region: europe-west1
 image:
   # Digest from the CI run summary. Prefer the digest over a mutable tag:
   # only then does Pulumi detect image changes and stay reproducible.
-  ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:324793b30549355cddfe544d4c15255ae5dd7954b4bfa219679fad618d75899f"
+  ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:61c4019ba907511fc9d52e67c7313e49c6a73b5dcca314ce616ad63644f3e079"
 
 service:
   name: goserve
