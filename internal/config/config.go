@@ -144,9 +144,11 @@ type S3Config struct {
 }
 
 // GCSConfig points at a Google Cloud Storage bucket. Endpoint is optional and
-// enables emulators (STORAGE_EMULATOR_HOST style).
+// enables emulators (STORAGE_EMULATOR_HOST style). Prefix optionally scopes
+// every object lookup under a bucket path, e.g. "my-site/latest/".
 type GCSConfig struct {
 	Bucket          string `mapstructure:"bucket"`
+	Prefix          string `mapstructure:"prefix"`
 	Endpoint        string `mapstructure:"endpoint"`
 	CredentialsFile string `mapstructure:"credentials_file"`
 }
@@ -275,6 +277,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("spa.s3.endpoint", "")
 	v.SetDefault("spa.s3.use_path_style", false)
 	v.SetDefault("spa.gcs.bucket", "")
+	v.SetDefault("spa.gcs.prefix", "")
 	v.SetDefault("spa.gcs.endpoint", "")
 	v.SetDefault("spa.gcs.credentials_file", "")
 	v.SetDefault("spa.proxy.url", "")

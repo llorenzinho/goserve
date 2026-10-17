@@ -32,7 +32,9 @@ sites:
   - host: dge.ferroeacciaio.it
     spa:
       mode: gcs
-      gcs: { bucket: test }             # ← real bucket name
+      gcs:
+        bucket: cdn-webapps-rto103ls-data
+        prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path in the bucket
     email:
       adapter: resend
       from: "dge <no-reply@dge.ferroeacciaio.it>"

@@ -19,7 +19,7 @@
 stack: ""
 
 # Google Cloud project and region of the deployment.
-project: ""                                # required
+project: webapps-494921                     # required
 region: europe-west1
 
 image:
@@ -53,7 +53,8 @@ sites:
     spa:
       mode: gcs
       gcs:
-        bucket: test                      # ← placeholder: real bucket name
+        bucket: cdn-webapps-rto103ls-data
+        prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path inside the bucket
     email:
       adapter: resend
       from: "dge <no-reply@dge.ferroeacciaio.it>"

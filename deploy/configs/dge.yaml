@@ -1,0 +1,60 @@
+# Deployment: dge.ferroeacciaio.it (single multi-tenant site on goserve).
+#
+# Deploy:
+#   GOSERVE_DEPLOY_CONFIG=deploy/configs/dge.yaml task deploy:preview STACK=dge
+#   GOSERVE_DEPLOY_CONFIG=deploy/configs/dge.yaml task deploy:up     STACK=dge
+#
+# Secrets via environment (never committed):
+#   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
+#   export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
+#
+# The image reference is injected by the GitHub Actions tag pipeline
+# (GOSERVE_DEPLOY_IMAGE_REF); set it below only for manual deploys.
+
+stack: dge
+
+project: webapps-494921
+region: europe-west1
+
+image:
+  ref: ""                    # CI injects <addr>@sha256:<digest>
+
+service:
+  name: goserve
+  min_instances: 0           # scale to zero
+  max_instances: 5
+  cpu: "1"
+  memory: "256Mi"
+  public: true
+  env: {}
+
+sites:
+  - host: dge.ferroeacciaio.it
+    spa:
+      mode: gcs
+      gcs:
+        bucket: cdn-webapps-rto103ls-data
+        prefix: dge-ferro-e-acciaio/latest/
+    email:
+      adapter: resend
+      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    usage:
+      max_sends_per_window: 50
+      max_recipients_per_request: 10
+      window: 1h
+
+# Single-site fallback keys (ignored in multi-site mode above).
+spa:
+  mode: gcs
+  bucket: ""
+  seed_dir: "../dev/sample-spa"
+  proxy_url: ""
+email:
+  adapter: resend
+  from: ""
+usage:
+  client_ip_source: x_forwarded_for
+
+secrets:
+  cookie_secret: ""          # via GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET
+  resend_api_key: ""         # via GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY

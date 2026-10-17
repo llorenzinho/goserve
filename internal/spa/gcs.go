@@ -17,9 +17,11 @@ import (
 
 // GCSFetcher retrieves objects from a Google Cloud Storage bucket. Setting an
 // Endpoint enables emulators (e.g. fake-gcs-server); otherwise standard
-// GOOGLE_APPLICATION_CREDENTIALS discovery is used.
+// GOOGLE_APPLICATION_CREDENTIALS discovery is used. A Prefix scopes every
+// lookup under a bucket path (normalized to end with "/").
 type GCSFetcher struct {
 	bucket string
+	prefix string
 	client *storage.Client
 }
 
@@ -27,6 +29,8 @@ func newGCSFetcher(cfg config.GCSConfig) (*GCSFetcher, error) {
 	if cfg.Bucket == "" {
 		return nil, errors.New("gcs adapter requires spa.gcs.bucket")
 	}
+
+	prefix := normalizePrefix(cfg.Prefix)
 
 	var opts []option.ClientOption
 	if cfg.Endpoint != "" {
@@ -50,12 +54,22 @@ func newGCSFetcher(cfg config.GCSConfig) (*GCSFetcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create gcs client: %w", err)
 	}
-	return &GCSFetcher{bucket: cfg.Bucket, client: client}, nil
+	return &GCSFetcher{bucket: cfg.Bucket, prefix: prefix, client: client}, nil
+}
+
+// normalizePrefix trims a GCS object prefix and ensures it ends with "/" so
+// object keys can be appended directly.
+func normalizePrefix(prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return prefix
 }
 
 // Fetch implements Fetcher.
 func (f *GCSFetcher) Fetch(ctx context.Context, key string) (Object, error) {
-	reader, err := f.client.Bucket(f.bucket).Object(key).NewReader(ctx)
+	reader, err := f.client.Bucket(f.bucket).Object(f.prefix + key).NewReader(ctx)
 	if err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return Object{}, fmt.Errorf("%w: %s", ErrNotFound, key)
