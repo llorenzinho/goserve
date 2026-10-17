@@ -46,6 +46,9 @@ func TestLoadMinimal(t *testing.T) {
 	if cfg.Service.MaxInstances != 5 || cfg.Service.MinInstances != 0 {
 		t.Errorf("instances = %d/%d, want 0/5", cfg.Service.MinInstances, cfg.Service.MaxInstances)
 	}
+	if !cfg.Service.CPUIdle {
+		t.Error("service.cpu_idle = false, want default true (CPU only during requests)")
+	}
 	if cfg.SPA.Mode != SPAModeGCS {
 		t.Errorf("spa mode = %q, want gcs", cfg.SPA.Mode)
 	}
@@ -187,6 +190,17 @@ secrets:
 	}
 }
 
+func TestLoadCpuIdleAllows256Mi(t *testing.T) {
+	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\nservice: { memory: 256Mi, cpu_idle: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n"
+	cfg, err := Load(writeDeployConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.Service.CPUIdle || cfg.Service.Memory != "256Mi" {
+		t.Errorf("cpu_idle/memory = %v/%q, want true/256Mi", cfg.Service.CPUIdle, cfg.Service.Memory)
+	}
+}
+
 func TestLoadValidation(t *testing.T) {
 	tt := []struct {
 		name string
@@ -204,6 +218,7 @@ func TestLoadValidation(t *testing.T) {
 		{"missing cookie secret", "project: p\nregion: r\nnotify: { channel: log }\nsecrets: { resend_api_key: y }\n", "secrets.cookie_secret is required"},
 		{"invalid service name", "project: p\nregion: r\nservice: { name: UPPER_case }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed service_name"},
 		{"max below min", "project: p\nregion: r\nservice: { min_instances: 3, max_instances: 2 }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed gtefield"},
+		{"memory below 512Mi with always-on cpu", "project: p\nregion: r\nservice: { memory: 256Mi, cpu_idle: false }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "must be at least 512Mi"},
 		{"invalid client ip source", "project: p\nregion: r\nusage: { client_ip_source: tcp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
 		{"missing image ref", "project: p\nregion: r\nimage: { ref: \"\" }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "image.ref is required"},
 	}

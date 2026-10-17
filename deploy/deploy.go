@@ -176,6 +176,10 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 			ContainerPort: pulumi.Int(8080),
 		},
 		Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{
+			// Because `limits` is set, cpuIdle must be explicit. true keeps
+			// CPU allocated only during requests (throttled); false means
+			// always allocated, which requires >= 512Mi of memory.
+			CpuIdle: pulumi.Bool(cfg.Service.CPUIdle),
 			Limits: pulumi.StringMap{
 				"cpu":    pulumi.String(cfg.Service.CPU),
 				"memory": pulumi.String(cfg.Service.Memory),

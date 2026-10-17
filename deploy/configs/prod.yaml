@@ -25,6 +25,7 @@ service:
   max_instances: 5
   cpu: "1"
   memory: "256Mi"
+  cpu_idle: true             # CPU only during requests (throttled) -- allows 256Mi
   public: true
   env: {}
 

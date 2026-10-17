@@ -35,6 +35,7 @@ service:
   max_instances: 5
   cpu: "1"
   memory: "256Mi"
+  cpu_idle: true                           # CPU only during requests; false (always on) requires >= 512Mi
   public: true                             # allow unauthenticated https access
   env: {}                                  # extra GOSERVE_* env passthrough
     # GOSERVE_LOG_LEVEL: debug

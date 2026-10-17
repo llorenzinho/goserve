@@ -216,6 +216,7 @@ All keys are validated with go-playground/validator and laid over with
 | `service.max_instances` | max instances (≥ min) | `5` | |
 | `service.cpu` | CPU limit | `1` | |
 | `service.memory` | memory limit | `256Mi` | |
+| `service.cpu_idle` | CPU allocated only during requests (throttled); `false` (always allocated) requires ≥ `512Mi` | `true` | |
 | `service.public` | allow unauthenticated `https` access | `true` | |
 | `service.env` | extra `GOSERVE_*` env vars passed through | `{}` | |
 | `spa.mode` | `gcs` \| `proxy` \| `local` (single-site mode) | `gcs` | |
