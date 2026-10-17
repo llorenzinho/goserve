@@ -260,6 +260,9 @@ The image is built and pushed by CI; deploy it by running Pulumi locally with
 the digest the workflow printed. `GOSERVE_DEPLOY_CONFIG` is resolved relative to
 `deploy/` (the Pulumi project directory), so use `configs/<name>.yaml`.
 
+If the config already pins `image.ref` (as `configs/prod.yaml` does), the
+`GOSERVE_DEPLOY_IMAGE_REF` line is optional — it only overrides the file.
+
 ```sh
 cd deploy
 export PULUMI_CONFIG_PASSPHRASE="<your passphrase>"      # saved once, reused
@@ -267,7 +270,7 @@ pulumi login gs://<state-bucket>/<prefix>
 pulumi stack init prod                                   # first time only
 
 export GOSERVE_DEPLOY_CONFIG=configs/prod.yaml
-export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:<digest>"
+export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:<digest>"  # optional override
 export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
 export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
 

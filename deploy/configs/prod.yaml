@@ -8,8 +8,9 @@
 #   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
 #   export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
 #
-# The image reference is injected via GOSERVE_DEPLOY_IMAGE_REF (the digest
-# printed by the CI build); set it below only for manual deploys.
+# The image reference is pinned below (the digest printed by the CI build);
+# GOSERVE_DEPLOY_IMAGE_REF still overrides it, which is handy for one-off
+# deploys and rollbacks without editing this file.
 
 stack: prod
 
@@ -17,7 +18,9 @@ project: webapps-494921
 region: europe-west1
 
 image:
-  ref: ""                    # CI injects <addr>@sha256:<digest>
+  # Digest from the CI run summary. Prefer the digest over a mutable tag:
+  # only then does Pulumi detect image changes and stay reproducible.
+  ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:324793b30549355cddfe544d4c15255ae5dd7954b4bfa219679fad618d75899f"
 
 service:
   name: goserve

@@ -25,8 +25,9 @@ region: europe-west1
 image:
   # Full Artifact Registry image reference to deploy, e.g.
   #   "europe-west1-docker.pkg.dev/<project>/goserve/goserve@sha256:..."
-  # The GitHub Actions tag pipeline builds and pushes the image and injects it
-  # via GOSERVE_DEPLOY_IMAGE_REF. For manual deploys, set it here.
+  # The GitHub Actions tag pipeline builds and pushes the image and prints the
+  # digest; pin it here for manual deploys. GOSERVE_DEPLOY_IMAGE_REF overrides
+  # this value (use a digest, not a mutable tag, so Pulumi detects changes).
   ref: ""
 
 service:
