@@ -148,19 +148,19 @@ sites:
 ## Deploy to Cloud Run (Pulumi + GitHub Actions)
 
 [`deploy/`](deploy/) contains a Pulumi program and a **GitHub Actions tag
-pipeline**. Creating a git tag (`v1.2.3`) triggers: **tests → build the
-container image → push it to Artifact Registry → `pulumi up`**, which deploys
-Cloud Run referencing the pushed image **by digest**. Pulumi never builds
-images. The program is reused for any number of projects — each deployment is
-one config file under [`deploy/configs/`](deploy/configs/).
+pipeline** that builds the container image and pushes it to Artifact Registry.
+**Deployment is manual**: you run `pulumi up` locally referencing the pushed
+image **by digest** (the workflow prints the exact reference). Pulumi never
+builds images. The program is reused for any number of projects — each
+deployment is one config file under [`deploy/configs/`](deploy/configs/).
 
 ```sh
-git tag v1.2.3 && git push origin v1.2.3   # pipeline deploys automatically
+git tag v1.2.3 && git push origin v1.2.3   # CI: test + build + push (no deploy)
 ```
 
 The full, copy-pasteable setup (init git → GCP APIs → Workload Identity
 Federation → deployer service account → state bucket → GitHub variables/secrets
-→ first release) is documented step by step in
+→ build image → manual `pulumi up`) is documented step by step in
 [`deploy/README.md`](deploy/README.md).
 
 Key points:
@@ -169,11 +169,11 @@ Key points:
   Federation; Pulumi state lives in a GCS bucket (`pulumi login gs://…`).
 - **Configuration** — one viper-managed, go-playground/validator-checked YAML
   per deployment under `deploy/configs/`; secrets come from
-  `GOSERVE_DEPLOY_*` env vars (GitHub secrets in CI) and go into Secret Manager.
+  `GOSERVE_DEPLOY_*` env vars and go into Secret Manager.
 - **Costs** — Cloud Run runs with `min_instances: 0` so it scales to zero (no
   idle instances); the rest falls mostly inside GCP free tiers.
 - **Taskfile** — `task deploy:preview` / `deploy:up` / `deploy:down`
-  (`STACK=<name>`) wrap the Pulumi commands for manual releases.
+  (`STACK=<name>`) wrap the Pulumi commands for manual deploys.
 
 ## Modularity
 

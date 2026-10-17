@@ -1,17 +1,17 @@
 # Deployment: dge.ferroeacciaio.it (single multi-tenant site on goserve).
 #
-# Deploy:
-#   GOSERVE_DEPLOY_CONFIG=deploy/configs/dge.yaml task deploy:preview STACK=dge
-#   GOSERVE_DEPLOY_CONFIG=deploy/configs/dge.yaml task deploy:up     STACK=dge
+# Deploy (image built and pushed by CI; see deploy/README.md):
+#   GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:preview STACK=prod
+#   GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:up     STACK=prod
 #
 # Secrets via environment (never committed):
 #   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
 #   export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
 #
-# The image reference is injected by the GitHub Actions tag pipeline
-# (GOSERVE_DEPLOY_IMAGE_REF); set it below only for manual deploys.
+# The image reference is injected via GOSERVE_DEPLOY_IMAGE_REF (the digest
+# printed by the CI build); set it below only for manual deploys.
 
-stack: dge
+stack: prod
 
 project: webapps-494921
 region: europe-west1
@@ -29,7 +29,7 @@ service:
   env: {}
 
 sites:
-  - host: dge.ferroeacciaio.it
+  - host: dge.devskit.net
     spa:
       mode: gcs
       gcs:
@@ -41,7 +41,7 @@ sites:
         adapter: resend
         from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
-      max_sends_per_window: 50
+      max_sends_per_window: 10
       max_recipients_per_request: 10
       window: 1h
 

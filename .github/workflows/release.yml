@@ -1,14 +1,13 @@
-# Release pipeline: runs tests, builds the container image, pushes it to
-# Artifact Registry, and deploys it with Pulumi. Triggered by creating a git
-# tag (e.g. `git tag v1.2.3 && git push origin v1.2.3`).
+# Release pipeline: runs tests, builds the container image and pushes it to
+# Artifact Registry. Triggered by creating a git tag (e.g. `git tag v1.2.3`).
 #
-# Pulumi never builds images — it references the digest pushed by this
-# workflow. The Artifact Registry repository is ensured here too (idempotent),
-# so the pipeline works from an empty project.
+# Deployment is MANUAL: the image is pushed here, then you run `pulumi up`
+# locally referencing the digest printed by this workflow (see
+# deploy/README.md). Pulumi never builds images.
 #
-# Configure the repository variables/secrets listed in deploy/README.md before
-# running (GCP_PROJECT, GCP_REGION, AR_REPOSITORY, WIF_*, PULUMI_*, plus the
-# COOKIE_SECRET / RESEND_API_KEY / PULUMI_CONFIG_PASSPHRASE secrets).
+# Configure the repository variables listed in deploy/README.md before running
+# (GCP_PROJECT, GCP_REGION, AR_REPOSITORY, IMAGE_NAME, WIF_PROVIDER,
+# WIF_SERVICE_ACCOUNT).
 name: release
 
 on:
@@ -47,24 +46,20 @@ jobs:
         working-directory: deploy
         run: go vet ./... && go test ./...
 
-  build-deploy:
-    name: Build, push and deploy
+  build:
+    name: Build and push
     needs: test
     runs-on: ubuntu-latest
     env:
       GCP_REGION: ${{ vars.GCP_REGION }}
       GCP_PROJECT: ${{ vars.GCP_PROJECT }}
       AR_REPOSITORY: ${{ vars.AR_REPOSITORY }}
-      IMAGE_BASE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/${{ vars.AR_REPOSITORY }}/goserve
+      IMAGE_NAME: ${{ vars.IMAGE_NAME || 'gotools' }}
+      # europe-west1-docker.pkg.dev/<project>/<repo>/<image>
+      IMAGE_BASE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/${{ vars.AR_REPOSITORY }}/${{ vars.IMAGE_NAME || 'gotools' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27'
-          cache-dependency-path: deploy/go.sum
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         id: auth
@@ -74,6 +69,7 @@ jobs:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
 
+      # Idempotent: the repository may already exist (managed outside this repo).
       - name: Ensure Artifact Registry repository
         run: |
           gcloud artifacts repositories create "$AR_REPOSITORY" \
@@ -98,31 +94,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Install Pulumi CLI
+      - name: Summarize image reference
         run: |
-          curl -fsSL https://get.pulumi.com | sh
-          echo "$HOME/.pulumi/bin" >> "$GITHUB_PATH"
-
-      - name: Login to Pulumi state backend (GCS)
-        working-directory: deploy
-        run: pulumi login "gs://${{ vars.PULUMI_STATE_BUCKET }}"
-
-      - name: Ensure Pulumi stack exists
-        working-directory: deploy
-        env:
-          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
-        run: |
-          if ! pulumi stack select "${{ vars.PULUMI_STACK }}" 2>/dev/null; then
-            pulumi stack init "${{ vars.PULUMI_STACK }}"
-          fi
-
-      - name: Deploy with Pulumi
-        working-directory: deploy
-        env:
-          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
-          GOSERVE_DEPLOY_CONFIG: configs/${{ vars.DEPLOY_CONFIG_NAME }}.yaml
-          # Digest-pinned reference to the image pushed in this run.
-          GOSERVE_DEPLOY_IMAGE_REF: ${{ env.IMAGE_BASE }}@${{ steps.build.outputs.digest }}
-          GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET: ${{ secrets.COOKIE_SECRET }}
-          GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-        run: pulumi up -s "${{ vars.PULUMI_STACK }}" --yes
+          REF="${IMAGE_BASE}@${{ steps.build.outputs.digest }}"
+          {
+            echo "### Container image pushed"
+            echo ""
+            echo "Deploy manually with this digest-pinned reference:"
+            echo ""
+            echo '```sh'
+            echo "export GOSERVE_DEPLOY_IMAGE_REF=\"${REF}\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

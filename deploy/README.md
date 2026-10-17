@@ -1,8 +1,9 @@
 # Deploy to Google Cloud Run with Pulumi + GitHub Actions
 
 The **GitHub Actions tag pipeline** builds the container image and pushes it to
-Artifact Registry; **Pulumi** then deploys Cloud Run referencing the pushed
-image by digest. Pulumi never builds images.
+Artifact Registry. **Deployment is manual**: you run `pulumi up` locally
+referencing the pushed image by digest (the workflow prints the exact
+reference). Pulumi never builds images.
 
 One shared Pulumi program is reused for many projects — each deployment is a
 single, viper-managed, validator-checked YAML file under
@@ -14,10 +15,11 @@ git tag v1.2.3 && git push origin v1.2.3
         ▼
   GitHub Actions                          GCP
   ─────────────────────                    ───
-  test (go vet + go test)          .──────► Artifact Registry ─┐
-  build + push image  ────────────╯        (digest pinned)     │
-  run `pulumi up` ─────────────────────────────────────────────► Cloud Run
-                (state backend: gs://<bucket>)
+  test (go vet + go test)          .──────► Artifact Registry
+  build + push image  ────────────╯        (digest printed)
+
+  pulumi up   (manual, from deploy/) ──────────────────────────► Cloud Run
+                (state backend: gs://<bucket>/<prefix>)
 ```
 
 ## Multi-site mode (one service, many hostnames)
@@ -76,7 +78,7 @@ Add Cloud CDN in front later if you need edge cache.
 
 ### 1. Put the code on GitHub
 
-The repo is not a git repository yet:
+If the repo is not on GitHub yet:
 
 ```sh
 cd <repo-root>
@@ -168,14 +170,16 @@ echo "PULUMI_STATE_BUCKET = gs://<your-state-bucket>"
 
 | Variable | Value from | Example |
 | --- | --- | --- |
-| `GCP_PROJECT` | step 2 | `my-project` |
-| `GCP_REGION` | your region | `europe-west1` |
-| `AR_REPOSITORY` | your choice | `goserve` |
+| `GCP_PROJECT` | your GCP project | `webapps-494921` |
+| `GCP_REGION` | your region (also the Artifact Registry host) | `europe-west1` |
+| `AR_REPOSITORY` | Artifact Registry repository (may already exist) | `personal-projects` |
+| `IMAGE_NAME` | image name inside the repository | `gotools` |
 | `WIF_PROVIDER` | step 3 output | `projects/12345/locations/global/workloadIdentityPools/github-pool/providers/github-provider` |
 | `WIF_SERVICE_ACCOUNT` | step 4 output | `github-actions@my-project.iam.gserviceaccount.com` |
-| `PULUMI_STATE_BUCKET` | step 5 | `my-pulumi-state` (no `gs://` prefix) |
-| `PULUMI_STACK` | stack name | `prod` |
-| `DEPLOY_CONFIG_NAME` | deployment file | `my-project` |
+
+The pipeline only pushes images, so the deployer service account needs write
+access to the Artifact Registry repository (plus the WIF binding). Pulumi state
+and deploy secrets are used only by local manual deploys, not by CI.
 
 **Repository secrets (`secrets`):**
 
@@ -183,7 +187,6 @@ echo "PULUMI_STATE_BUCKET = gs://<your-state-bucket>"
 | --- | --- |
 | `COOKIE_SECRET` | `openssl rand -hex 32` |
 | `RESEND_API_KEY` | `re_...` |
-| `PULUMI_CONFIG_PASSPHRASE` | `openssl rand -hex 32` (encrypts the empty pulumi stack config) |
 
 ### 7. Create the deployment config
 
@@ -196,19 +199,15 @@ git add deploy/configs/my-project.yaml && git commit && git push
 `image.ref` is left empty in the file — the pipeline injects it via
 `GOSERVE_DEPLOY_IMAGE_REF`.
 
-### 8. Release
+### 8. Build the image
 
 ```sh
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The workflow runs `test → build + push → pulumi up`. The service URL and image
-digest are printed as Pulumi outputs; you can also see them with:
-
-```sh
-cd deploy && pulumi stack output url -s <stack>
-```
+The workflow runs `test → build + push` and prints the digest-pinned image
+reference in the run summary. Deployment is manual — see the next section.
 
 ---
 
@@ -251,39 +250,48 @@ Secrets go into **Secret Manager** and are injected into Cloud Run as
 `secretKeyRef` (version `latest`, so rotation does not need a redeploy) in
 single-site mode; in multi-site mode they are baked into the mounted config.
 
-## Manual deploys (without CI)
+## Manual deploy (the normal path)
 
-Set the image reference and secrets, then run Pulumi directly:
+The image is built and pushed by CI; deploy it by running Pulumi locally with
+the digest the workflow printed. `GOSERVE_DEPLOY_CONFIG` is resolved relative to
+`deploy/` (the Pulumi project directory), so use `configs/<name>.yaml`.
 
 ```sh
 cd deploy
-export GOSERVE_DEPLOY_CONFIG=configs/my-project.yaml
-export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/<project>/goserve/goserve:latest"
+export PULUMI_CONFIG_PASSPHRASE="<your passphrase>"      # saved once, reused
+pulumi login gs://<state-bucket>/<prefix>
+pulumi stack init prod                                   # first time only
+
+export GOSERVE_DEPLOY_CONFIG=configs/dge.yaml
+export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:<digest>"
 export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
 export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
-pulumi login gs://<state-bucket>
-pulumi up -s <stack>
+
+pulumi up -s prod --yes
+pulumi stack output url -s prod
 ```
 
-Or use the Taskfile wrapper from the repo root:
+Or via the Taskfile from the repo root (the deploy tasks run `pulumi` inside
+`deploy/`, so the config path is still relative to `deploy/`):
 
 ```sh
-GOSERVE_DEPLOY_CONFIG=deploy/configs/my-project.yaml task deploy:preview STACK=prod
-GOSERVE_DEPLOY_CONFIG=deploy/configs/my-project.yaml task deploy:up     STACK=prod
+GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:preview STACK=prod
+GOSERVE_DEPLOY_CONFIG=configs/dge.yaml task deploy:up      STACK=prod
 ```
 
-To build and push an image manually (e.g. for a manual deploy):
+To build and push an image manually (e.g. to test before wiring CI):
 
 ```sh
-docker build --target runtime -t europe-west1-docker.pkg.dev/<project>/goserve/goserve:<tag> .
-docker push europe-west1-docker.pkg.dev/<project>/goserve/goserve:<tag>
+docker build --target runtime \
+  -t europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools:<tag> .
+docker push europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools:<tag>
 ```
 
 ## What gets deployed
 
 - Secret Manager secrets + `secretAccessor` grants
-- Cloud Run service account (`logging.logWriter`, `storage.objectViewer`,
-  `secretmanager.secretAccessor`)
+- Cloud Run service account (`logging.logWriter`, `artifactregistry.reader`,
+  `storage.objectViewer`, `secretmanager.secretAccessor`)
 - GCS bucket (created + seeded when `spa.bucket` is empty) with `objectViewer`
 - Cloud Run v2 service: digest-pinned image, port 8080, `GOSERVE_*` env,
   `min_instances = 0` (scale to zero), `INGRESS_TRAFFIC_ALL`

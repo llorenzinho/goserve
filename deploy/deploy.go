@@ -118,6 +118,17 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	}, opts...); err != nil {
 		return fmt.Errorf("logwriter grant: %w", err)
 	}
+	// Cloud Run pulls the container image with this runtime identity, so it
+	// needs read access to the Artifact Registry repository. The repository is
+	// created and pushed to by CI (external to this stack), hence the
+	// project-level grant rather than a repository-scoped one.
+	if _, err := projects.NewIAMMember(ctx, "sa-artifact-reader", &projects.IAMMemberArgs{
+		Project: pulumi.String(cfg.Project),
+		Role:    pulumi.String("roles/artifactregistry.reader"),
+		Member:  saMember,
+	}, opts...); err != nil {
+		return fmt.Errorf("artifact registry reader grant: %w", err)
+	}
 	if _, err := secretmanager.NewSecretIamMember(ctx, "sa-cookie-reader", &secretmanager.SecretIamMemberArgs{
 		SecretId: cookieSecret.ID(),
 		Role:     pulumi.String("roles/secretmanager.secretAccessor"),
