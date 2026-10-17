@@ -40,6 +40,17 @@ service:
   env: {}                                  # extra GOSERVE_* env passthrough
     # GOSERVE_LOG_LEVEL: debug
 
+# ── Domain mappings (multi-site mode) ────────────────────────────────────────
+# When enabled, Pulumi creates one Cloud Run domain mapping per site host so
+# the service answers on each hostname over HTTPS with a Google-managed
+# certificate. Cloud DNS is NOT managed by this stack: apply the records
+# printed by the mapping yourself (after `pulumi up`):
+#   pulumi stack output dns_records -s <stack>
+# The domain must be verified in Search Console for this project first.
+domains:
+  enabled: false
+# ── /Domain mappings ─────────────────────────────────────────────────────────
+
 # ── Multi-site mode ──────────────────────────────────────────────────────────
 # When `sites` is non-empty the deployment serves one frontend per hostname.
 # Pulumi renders this list into the app config and mounts it into the container

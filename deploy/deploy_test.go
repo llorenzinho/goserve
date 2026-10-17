@@ -81,3 +81,21 @@ func TestSiteBuckets(t *testing.T) {
 		t.Errorf("siteBuckets = %v, want [bucket-a bucket-b]", got)
 	}
 }
+
+func TestSiteHosts(t *testing.T) {
+	cfg := config.Config{Sites: []map[string]any{
+		{"host": "a.example.com"},
+		{"host": "b.example.com"},
+		{"spa": map[string]any{"mode": "proxy"}},
+	}}
+	got := siteHosts(cfg)
+	if len(got) != 2 || got[0] != "a.example.com" || got[1] != "b.example.com" {
+		t.Errorf("siteHosts = %v, want [a.example.com b.example.com]", got)
+	}
+}
+
+func TestResourceName(t *testing.T) {
+	if got := resourceName("dge.devskit.net"); got != "dge-devskit-net" {
+		t.Errorf("resourceName = %q, want dge-devskit-net", got)
+	}
+}

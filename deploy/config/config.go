@@ -62,6 +62,7 @@ type Config struct {
 	Region  string        `mapstructure:"region" validate:"required"`
 	Image   ImageConfig   `mapstructure:"image"`
 	Service ServiceConfig `mapstructure:"service"`
+	Domains DomainsConfig `mapstructure:"domains"`
 	SPA     SPAConfig     `mapstructure:"spa"`
 	Notify  NotifyConfig  `mapstructure:"notify"`
 	Usage   UsageConfig   `mapstructure:"usage"`
@@ -97,6 +98,16 @@ type ServiceConfig struct {
 	CPUIdle bool              `mapstructure:"cpu_idle"`
 	Public  bool              `mapstructure:"public"`
 	Env     map[string]string `mapstructure:"env"`
+}
+
+// DomainsConfig controls the Cloud Run domain mappings created for the site
+// hostnames (multi-site mode only).
+type DomainsConfig struct {
+	// Enabled creates one Cloud Run domain mapping per site host, so the
+	// service answers on each hostname over HTTPS with a Google-managed
+	// certificate. Cloud DNS is not managed by this stack: the required
+	// records are exported as the `dns_records` output and applied by hand.
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // SPAConfig selects the SPA backend of the deployed service.
@@ -179,6 +190,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("service.cpu_idle", true)
 	v.SetDefault("service.public", true)
 	v.SetDefault("service.env", map[string]string{})
+	v.SetDefault("domains.enabled", false)
 	v.SetDefault("spa.mode", SPAModeGCS)
 	v.SetDefault("spa.bucket", "")
 	v.SetDefault("spa.seed_dir", "../dev/sample-spa")
@@ -242,6 +254,11 @@ func validateConfigStruct(sl validator.StructLevel) {
 	}
 	if needsWhatsAppToken && c.Secrets.WhatsAppToken == "" {
 		sl.ReportError(c.Secrets.WhatsAppToken, "Secrets.WhatsAppToken", "secrets.whatsapp_token", "required", "a site uses the whatsapp channel")
+	}
+
+	// Domain mappings serve one hostname each, so they need the sites list.
+	if c.Domains.Enabled && len(c.Sites) == 0 {
+		sl.ReportError(c.Domains.Enabled, "Domains.Enabled", "domains.enabled", "requires_sites", "")
 	}
 
 	// Single-site (fallback) mode: the top-level spa/notify keys are deployed
@@ -316,6 +333,9 @@ func fieldMessage(fe validator.FieldError) string {
 	}
 	if fe.Tag() == "min_memory" {
 		return fmt.Sprintf("%s must be at least %sMi when CPU is always allocated (set service.cpu_idle: true or raise the limit) (value %q)", ns, fe.Param(), fe.Value())
+	}
+	if fe.Tag() == "requires_sites" {
+		return fmt.Sprintf("%s requires a non-empty sites list (value %q)", ns, fe.Value())
 	}
 	return fmt.Sprintf("%s failed %s validation (value %q)", ns, fe.Tag(), fe.Value())
 }

@@ -29,6 +29,12 @@ service:
   public: true
   env: {}
 
+# One Cloud Run domain mapping per site host (Google-managed TLS certificate).
+# Cloud DNS is managed by hand: after `pulumi up`, read the required records
+# with `pulumi stack output dns_records -s prod`.
+domains:
+  enabled: true
+
 sites:
   - host: dge.devskit.net
     spa:

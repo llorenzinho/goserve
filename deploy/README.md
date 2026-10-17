@@ -56,10 +56,26 @@ creates or seeds buckets in multi-site mode). Each site's channel secret (Resend
 API key, Telegram bot token or WhatsApp token) is injected into the rendered
 config from the `secrets` block.
 
-**DNS**: the service routes on the `Host` header. Point your DNS (directly,
-through Cloudflare, or via a Cloud Run domain mapping managed outside this
-repo) at the Cloud Run URL so the original hostname reaches the container.
-Without a custom hostname you can test with `curl -H "Host: dge.ferroeacciaio.it" https://<service>.run.app/`.
+**DNS**: the service routes on the `Host` header. Set `domains.enabled: true`
+and Pulumi creates one **Cloud Run domain mapping** per site host, giving each
+hostname a Google-managed TLS certificate:
+
+```yaml
+domains:
+  enabled: true
+```
+
+The mapping requires the domain to be **verified** for the project (Search
+Console). Pulumi does **not** touch Cloud DNS — after `pulumi up` read the
+records the mappings need and apply them yourself:
+
+```sh
+pulumi stack output dns_records -s prod
+# { "dge.devskit.net": ["CNAME dge.devskit.net ghs.googlehosted.com."] }
+```
+
+Without a domain mapping you can still test the container by sending the
+hostname yourself: `curl -H "Host: dge.devskit.net" https://<service>.run.app/`.
 
 Honest note: this is a multi-tenant **origin**, not a CDN (no edge caching).
 Add Cloud CDN in front later if you need edge cache.
@@ -211,6 +227,7 @@ All keys are validated with go-playground/validator and laid over with
 | `region` | GCP region | — (required) | |
 | `image.ref` | full Artifact Registry image reference (e.g. `…/goserve@sha256:…`) | — (required) | |
 | `sites` | list of tenant sites (`host` + `spa`/`notify`/`usage`) — multi-site mode | `[]` | |
+| `domains.enabled` | create one Cloud Run domain mapping per site host (TLS via Google-managed cert); DNS applied by hand | `false` | |
 | `service.name` | Cloud Run service name `[a-z][-a-z0-9]*` | `goserve` | |
 | `service.min_instances` | min instances — **`0` = scale to zero, no idle cost** | `0` | |
 | `service.max_instances` | max instances (≥ min) | `5` | |
@@ -282,6 +299,8 @@ docker push europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools
 - GCS bucket (created + seeded when `spa.bucket` is empty) with `objectViewer`
 - Cloud Run v2 service: digest-pinned image, port 8080, `GOSERVE_*` env,
   `min_instances = 0` (scale to zero), `INGRESS_TRAFFIC_ALL`
+- Cloud Run domain mapping per site host when `domains.enabled = true` (the
+  required DNS records are exported as `dns_records`)
 - `roles/run.invoker` for `allUsers` when `service.public = true`
 
 The Artifact Registry repository is created idempotently by the CI pipeline

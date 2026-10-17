@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v8/go/gcp"
+	"github.com/pulumi/pulumi-gcp/sdk/v8/go/gcp/cloudrun"
 	"github.com/pulumi/pulumi-gcp/sdk/v8/go/gcp/cloudrunv2"
 	"github.com/pulumi/pulumi-gcp/sdk/v8/go/gcp/projects"
 	"github.com/pulumi/pulumi-gcp/sdk/v8/go/gcp/secretmanager"
@@ -242,6 +244,15 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 		}
 	}
 
+	// 6. Domain mappings: one per site host, so the service answers on the
+	// tenant hostnames over HTTPS with a Google-managed certificate. Cloud DNS
+	// is not managed here; the required records are exported as `dns_records`.
+	if cfg.Domains.Enabled {
+		if err := createDomainMappings(ctx, cfg, service, opts); err != nil {
+			return err
+		}
+	}
+
 	ctx.Export("url", service.Uri)
 	ctx.Export("image", pulumi.String(cfg.Image.Ref))
 	return nil
@@ -353,6 +364,70 @@ func siteBuckets(cfg config.Config) []string {
 	}
 	sort.Strings(buckets)
 	return buckets
+}
+
+// createDomainMappings creates one Cloud Run domain mapping per site host and
+// exports the DNS records each mapping requires as the `dns_records` stack
+// output (host → ["TYPE NAME DATA", ...]). Cloud DNS lives outside this stack,
+// so the records are applied by hand.
+func createDomainMappings(ctx *pulumi.Context, cfg config.Config, service *cloudrunv2.Service, opts []pulumi.ResourceOption) error {
+	records := pulumi.Map{}
+	for _, host := range siteHosts(cfg) {
+		dm, err := cloudrun.NewDomainMapping(ctx, "dm-"+resourceName(host), &cloudrun.DomainMappingArgs{
+			Location: pulumi.String(cfg.Region),
+			Name:     pulumi.String(host),
+			Project:  pulumi.String(cfg.Project),
+			Metadata: &cloudrun.DomainMappingMetadataArgs{
+				// In Cloud Run the namespace must be the project id or number.
+				Namespace: pulumi.String(cfg.Project),
+			},
+			Spec: &cloudrun.DomainMappingSpecArgs{
+				// Google-managed TLS certificate for the hostname.
+				CertificateMode: pulumi.String("AUTOMATIC"),
+				// The route must already exist: the Cloud Run service.
+				RouteName: service.Name,
+			},
+		}, append(opts, pulumi.DependsOn([]pulumi.Resource{service}))...)
+		if err != nil {
+			return fmt.Errorf("domain mapping %s: %w", host, err)
+		}
+		records[host] = dm.Statuses.ApplyT(func(statuses []cloudrun.DomainMappingStatus) []string {
+			var out []string
+			for _, st := range statuses {
+				for _, rr := range st.ResourceRecords {
+					out = append(out, strings.Join([]string{derefString(rr.Type), derefString(rr.Name), derefString(rr.Rrdata)}, " "))
+				}
+			}
+			return out
+		})
+	}
+	ctx.Export("dns_records", records)
+	return nil
+}
+
+// siteHosts returns the configured site hostnames, in config order.
+func siteHosts(cfg config.Config) []string {
+	hosts := make([]string, 0, len(cfg.Sites))
+	for _, site := range cfg.Sites {
+		if host, _ := site["host"].(string); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+// resourceName turns a hostname into a Pulumi logical name (dots and
+// underscores to hyphens).
+func resourceName(host string) string {
+	return strings.NewReplacer(".", "-", "_", "-").Replace(host)
+}
+
+// derefString reads an optional string field coming from the provider.
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // renderAppConfig produces the goserve application config YAML for multi-site

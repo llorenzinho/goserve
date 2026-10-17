@@ -201,6 +201,37 @@ func TestLoadCpuIdleAllows256Mi(t *testing.T) {
 	}
 }
 
+func TestLoadDomains(t *testing.T) {
+	body := `
+project: p
+region: r
+image: { ref: r/p/i@sha256:x }
+domains: { enabled: true }
+sites:
+  - host: dge.devskit.net
+    notify: { channel: log }
+secrets: { cookie_secret: x }
+`
+	cfg, err := Load(writeDeployConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.Domains.Enabled {
+		t.Error("domains.enabled = false, want true")
+	}
+}
+
+func TestLoadDomainsNeedsSites(t *testing.T) {
+	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\ndomains: { enabled: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n"
+	_, err := Load(writeDeployConfig(t, body))
+	if err == nil {
+		t.Fatal("Load() succeeded with domains.enabled and no sites")
+	}
+	if !strings.Contains(err.Error(), "domains.enabled") {
+		t.Errorf("error = %q, want mention of domains.enabled", err)
+	}
+}
+
 func TestLoadValidation(t *testing.T) {
 	tt := []struct {
 		name string
@@ -221,6 +252,7 @@ func TestLoadValidation(t *testing.T) {
 		{"memory below 512Mi with always-on cpu", "project: p\nregion: r\nservice: { memory: 256Mi, cpu_idle: false }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "must be at least 512Mi"},
 		{"invalid client ip source", "project: p\nregion: r\nusage: { client_ip_source: tcp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
 		{"missing image ref", "project: p\nregion: r\nimage: { ref: \"\" }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "image.ref is required"},
+		{"domains without sites", "project: p\nregion: r\ndomains: { enabled: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "domains.enabled requires a non-empty sites list"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
