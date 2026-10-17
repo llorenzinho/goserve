@@ -3,8 +3,8 @@
 A modular Go (1.27) HTTP server that:
 
 1. **Serves a single-page application** from a pluggable backend — a local directory, an **S3-compatible bucket**, a **GCS bucket**, or a reverse proxy to **another FQDN** — with client-side-routing fallback to the index document.
-2. **Sends emails through pluggable adapters** — SMTP, [Resend](https://resend.com), or a dev logger — behind a single `email.Sender` interface.
-3. **Rate-limits and tracks email usage per client** via a hardened identity — hashed **client IP** and/or an **HMAC-signed cookie** (strategy-configurable) — over a storage-agnostic `ratelimit.Store` (in-memory now, Redis-ready).
+2. **Sends notifications through pluggable channels** — email (SMTP, [Resend](https://resend.com), or a dev logger), **Telegram** and **WhatsApp** — behind a single `notify.Sender` interface.
+3. **Rate-limits and tracks notification usage per client** via a hardened identity — hashed **client IP** and/or an **HMAC-signed cookie** (strategy-configurable) — over a storage-agnostic `ratelimit.Store` (in-memory now, Redis-ready).
 
 Everything is configured in one YAML file with **environment-variable overrides**, wired together with **dependency injection** ([`samber/do/v2`](https://do.samber.dev)) at a composition root. Docker Compose gives a full dev stack with **hot reload** ([`air`](https://github.com/air-verse/air)), Mailpit, and LocalStack. [go-task](https://taskfile.dev) automates the common flows.
 
@@ -17,11 +17,11 @@ internal/config       viper loader: YAML + GOSERVE_* env overrides
 internal/logger       slog JSON structured logger
 internal/server       http.Server construction
 internal/spa          SPA serving: local | s3 | gcs | proxy
-internal/email        email sending: log | smtp | resend
-internal/api          HTTP handlers: health, email, usage
+internal/notify        notification channels: log | email (smtp/resend) | telegram | whatsapp
+internal/api          HTTP handlers: health, notify, usage
 internal/middleware   request-id, access log, recovery, client cookie, rate limit
 internal/limiter      strategy-aware identity + rate-limit enforcement (IP & signed cookie)
-internal/sites        per-host tenant registry (multi-site: SPA/email/limits per hostname)
+internal/sites        per-host tenant registry (multi-site: SPA/notify/limits per hostname)
 internal/token        HMAC-signed cookie tokens (client can't forge identity)
 internal/ratelimit    Store interface + in-memory sliding window
 deploy/               Pulumi program: build → push → Cloud Run (one config per project)
@@ -31,7 +31,7 @@ dev/sample-spa        demo SPA (also uploaded to S3 in dev)
 ## Quick start
 
 ```sh
-# Local, no Docker: serves dev/sample-spa, logs emails
+# Local, no Docker: serves dev/sample-spa, logs notifications
 task run                # or: go run ./cmd/server
 # → http://localhost:8080
 ```
@@ -42,7 +42,7 @@ task dev                # docker compose up --build
 # → app http://localhost:8080  ·  mail UI http://localhost:8025  ·  S3 http://localhost:4566
 ```
 
-`task dev` runs the app with `spa.mode=s3` against LocalStack and `email.adapter=smtp` against Mailpit. Open `http://localhost:8025` to see delivered emails.
+`task dev` runs the app with `spa.mode=s3` against LocalStack and `notify.channel=email` (`notify.email.adapter=smtp`) against Mailpit. Open `http://localhost:8025` to see delivered emails.
 
 Other tasks: `task test`, `task lint`, `task build`, `task dev:down`, `task list` (full list).
 
@@ -50,7 +50,7 @@ Other tasks: `task test`, `task lint`, `task build`, `task dev:down`, `task list
 
 Load from `config/config.yaml` (set `GOSERVE_CONFIG` to point elsewhere) with environment overrides. Precedence: **env > file > defaults**.
 
-Env vars use the `GOSERVE_` prefix and underscore separators: `email.smtp.host` → `GOSERVE_EMAIL_SMTP_HOST`.
+Env vars use the `GOSERVE_` prefix and underscore separators: `notify.email.smtp.host` → `GOSERVE_NOTIFY_EMAIL_SMTP_HOST`.
 
 ```yaml
 spa:
@@ -59,9 +59,11 @@ spa:
     bucket: spa-assets
     endpoint: http://localstack:4566   # optional; enables LocalStack/MinIO
     use_path_style: true
-email:
-  adapter: smtp           # log | smtp | resend
-  smtp: { host: mailpit, port: 1025 }
+notify:
+  channel: email          # log | email | telegram | whatsapp
+  email:
+    adapter: smtp         # log | smtp | resend
+    smtp: { host: mailpit, port: 1025 }
 usage:
   strategy: ip-and-cookie  # ip | cookie | ip-and-cookie — see "Rate limiting"
   max_sends_per_window: 5
@@ -77,7 +79,8 @@ Examples:
 | --- | --- |
 | Proxy an existing app | `GOSERVE_SPA_MODE=proxy GOSERVE_SPA_PROXY_URL=https://app.example.com` |
 | GCS bucket | `GOSERVE_SPA_MODE=gcs GOSERVE_SPA_GCS_BUCKET=my-app` |
-| Send via Resend | `GOSERVE_EMAIL_ADAPTER=resend GOSERVE_EMAIL_RESEND_API_KEY=re_...` |
+| Send via Resend | `GOSERVE_NOTIFY_CHANNEL=email GOSERVE_NOTIFY_EMAIL_ADAPTER=resend GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY=re_...` |
+| Send via Telegram | `GOSERVE_NOTIFY_CHANNEL=telegram GOSERVE_NOTIFY_TELEGRAM_BOT_TOKEN=123:abc` |
 | Raise the limit | `GOSERVE_USAGE_MAX_SENDS_PER_WINDOW=50` |
 | Cap recipients per request | `GOSERVE_USAGE_MAX_RECIPIENTS_PER_REQUEST=10` |
 | IP-only limiting (no cookies/secret) | `GOSERVE_USAGE_STRATEGY=ip` |
@@ -88,7 +91,7 @@ Examples:
 | Route | Description |
 | --- | --- |
 | `GET /healthz` | Liveness probe |
-| `POST /api/v1/email` | Send an email. Body: `{"to":["a@x.com"],"subject":"...","text":"..."}` (or `html`). Responses `202` / `400` / `429` / `502` |
+| `POST /api/v1/notify` | Send a notification through the site's channel. Body: `{"to":["..."],"subject":"...","text":"..."}` (or `html`). `to` is channel-specific (email / chat id / phone number). Responses `202` / `400` / `429` / `502` |
 | `GET /api/v1/usage` | Current usage for the identified client: `{"client_id":...,"usage":{"used":2,"limit":5,"remaining":3,"window":"1h0m0s"}}` |
 | `GET /` | The SPA (index-document fallback for client-side routes) |
 
@@ -98,7 +101,7 @@ Rate limiting: clients are identified by their **real IP address** (hashed) and/
 - `cookie` — one budget per signed cookie. Tokens are signed with `usage.cookie_secret`, so clients cannot forge identity — but they can still rotate cookies, which is why `ip-and-cookie` is the default.
 - `ip-and-cookie` — **both** budgets are enforced and the stricter one governs. A caller who rotates cookies still exhausts the shared per-IP budget, and a shared-NAT house is additionally capped per browser.
 
-When the budget is exhausted, `POST /api/v1/email` returns `429` with `Retry-After` and `X-RateLimit-*` headers. `usage.max_recipients_per_request` caps how many recipients a single call may carry, and `usage.trusted_proxies` controls which proxies may supply `X-Forwarded-For` (empty list = the header is never trusted).
+When the budget is exhausted, `POST /api/v1/notify` returns `429` with `Retry-After` and `X-RateLimit-*` headers. `usage.max_recipients_per_request` caps how many recipients a single call may carry, and `usage.trusted_proxies` controls which proxies may supply `X-Forwarded-For` (empty list = the header is never trusted).
 
 > **Production:** set `GOSERVE_USAGE_COOKIE_SECRET` to a long random value. The server fails fast at startup if the strategy uses cookies and no secret is configured.
 
@@ -108,7 +111,7 @@ Behind Cloud Run, set `GOSERVE_USAGE_CLIENT_IP_SOURCE=x_forwarded_for` so rate l
 
 `goserve` can act as a **multi-tenant origin** for similar frontend projects:
 the `Host` header selects the site configuration, and each site gets its own
-SPA backend, email adapter and rate-limit budget. Unknown hosts get `404`.
+SPA backend, notification channel and rate-limit budget. Unknown hosts get `404`.
 
 ```yaml
 sites:
@@ -118,9 +121,11 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path in the bucket
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    notify:
+      channel: email                          # log | email | telegram | whatsapp
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
       max_sends_per_window: 50
       max_recipients_per_request: 10
@@ -128,11 +133,11 @@ sites:
 ```
 
 - Routing: middleware resolves `r.Host` (lowercase, port stripped) → site; SPA
-  handler, `POST /api/v1/email` and `GET /api/v1/usage` use that site's sender,
+  handler, `POST /api/v1/notify` and `GET /api/v1/usage` use that site's sender,
   fetcher and budget.
 - Rate limits are **per site** (independent budgets); identity/cookie settings
   stay global.
-- When `sites` is empty the top-level `spa`/`email`/`usage` keys serve as a
+- When `sites` is empty the top-level `spa`/`notify`/`usage` keys serve as a
   single site matching any host (legacy behavior).
 - On Cloud Run, Pulumi renders the `sites` block into the app config, stores it
   in Secret Manager and mounts it at `/app/config/config.yaml`.
@@ -173,7 +178,7 @@ Key points:
 ## Modularity
 
 - **SPA backend** — implement `spa.Fetcher` or switch `spa.mode`; no handler changes.
-- **Email adapter** — implement `email.Sender` and register it in `email.NewSender`.
+- **Notification channel** — implement `notify.Sender` and register it in `notify.New`.
 - **Rate-limit storage** — implement `ratelimit.Store` (3 methods) and swap the `MemoryStore` provider in `internal/app`; the limiter, middleware and API are untouched.
 - **DI graph** — every implementation is chosen by config or by one provider line in `internal/app/app.go`; tests inject fakes directly.
 

@@ -1,4 +1,4 @@
-package email
+package notify
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ type ResendSender struct {
 
 func newResendSender(cfg config.EmailConfig, logger *slog.Logger) (*ResendSender, error) {
 	if cfg.Resend.APIKey == "" {
-		return nil, fmt.Errorf("resend adapter requires email.resend.api_key")
+		return nil, fmt.Errorf("resend adapter requires notify.email.resend.api_key")
 	}
 	baseURL := cfg.Resend.BaseURL
 	if baseURL == "" {
@@ -91,7 +91,7 @@ func (s *ResendSender) Send(ctx context.Context, msg Message) (string, error) {
 		return "", fmt.Errorf("decode resend response: %w", err)
 	}
 
-	s.logger.Info("email sent via resend",
+	s.logger.Info("notification sent via resend",
 		"message_id", out.ID,
 		"from", s.from,
 		"to", msg.To,

@@ -24,8 +24,8 @@ git tag v1.2.3 && git push origin v1.2.3
 
 When the deployment config lists `sites`, goserve acts as a **multi-tenant
 origin**: each hostname serves its own frontend from its own GCS bucket, with
-its own email sender and its own rate-limit budget. Requests are routed by the
-`Host` header; unknown hosts get `404`.
+its own notification channel and its own rate-limit budget. Requests are routed
+by the `Host` header; unknown hosts get `404`.
 
 ```yaml
 sites:
@@ -35,9 +35,11 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path in the bucket
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    notify:
+      channel: email                          # log | email | telegram | whatsapp
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
       max_sends_per_window: 50
       max_recipients_per_request: 10
@@ -48,8 +50,9 @@ In this mode Pulumi renders the sites into the **app config**, stores it in
 Secret Manager and mounts it into the container at
 `/app/config/config.yaml` (`GOSERVE_CONFIG`). The buckets must already exist —
 Pulumi only grants `storage.objectViewer` to the service account (it never
-creates or seeds buckets in multi-site mode). The per-site Resend API key is
-injected into the rendered config from `secrets.resend_api_key`.
+creates or seeds buckets in multi-site mode). Each site's channel secret (Resend
+API key, Telegram bot token or WhatsApp token) is injected into the rendered
+config from the `secrets` block.
 
 **DNS**: the service routes on the `Host` header. Point your DNS (directly,
 through Cloudflare, or via a Cloud Run domain mapping managed outside this
@@ -186,7 +189,7 @@ echo "PULUMI_STATE_BUCKET = gs://<your-state-bucket>"
 
 ```sh
 cp deploy/configs/example.yaml deploy/configs/my-project.yaml
-$EDITOR deploy/configs/my-project.yaml   # project, region, service.name, email.from, ...
+$EDITOR deploy/configs/my-project.yaml   # project, region, service.name, notify.email.from, ...
 git add deploy/configs/my-project.yaml && git commit && git push
 ```
 
@@ -222,7 +225,7 @@ All keys are validated with go-playground/validator and laid over with
 | `project` | GCP project id | — (required) | |
 | `region` | GCP region | — (required) | |
 | `image.ref` | full Artifact Registry image reference (e.g. `…/goserve@sha256:…`) | — (required) | |
-| `sites` | list of tenant sites (`host` + `spa`/`email`/`usage`) — multi-site mode | `[]` | |
+| `sites` | list of tenant sites (`host` + `spa`/`notify`/`usage`) — multi-site mode | `[]` | |
 | `service.name` | Cloud Run service name `[a-z][-a-z0-9]*` | `goserve` | |
 | `service.min_instances` | min instances — **`0` = scale to zero, no idle cost** | `0` | |
 | `service.max_instances` | max instances (≥ min) | `5` | |
@@ -234,15 +237,19 @@ All keys are validated with go-playground/validator and laid over with
 | `spa.bucket` | existing bucket to use (empty = create + seed, single-site only) | `""` | |
 | `spa.seed_dir` | directory uploaded into a created bucket | `../dev/sample-spa` | |
 | `spa.proxy_url` | required when `spa.mode = proxy` (single-site) | `""` | |
-| `email.adapter` | `resend` \| `smtp` \| `log` (single-site mode) | `resend` | |
-| `email.from` | sender address (single-site mode only) | `""` | |
+| `notify.channel` | `log` \| `email` (single-site mode) | `email` | |
+| `notify.email.adapter` | `resend` \| `smtp` \| `log` (single-site email) | `resend` | |
+| `notify.email.from` | sender address (single-site email channel) | `""` | |
 | `usage.client_ip_source` | `remote` \| `x_forwarded_for` | `x_forwarded_for` | |
 | `secrets.cookie_secret` | rate-limit cookie signing secret | — (required) | ✔ |
 | `secrets.resend_api_key` | required when any site uses `resend` | `""` | ✔ |
+| `secrets.telegram_bot_token` | required when any site uses `telegram` | `""` | ✔ |
+| `secrets.whatsapp_token` | required when any site uses `whatsapp` | `""` | ✔ |
 
 Secrets go into **Secret Manager** and are injected into Cloud Run as
-`GOSERVE_USAGE_COOKIE_SECRET` / `GOSERVE_EMAIL_RESEND_API_KEY` through
-`secretKeyRef` (version `latest`, so rotation does not need a redeploy).
+`GOSERVE_USAGE_COOKIE_SECRET` / `GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY` through
+`secretKeyRef` (version `latest`, so rotation does not need a redeploy) in
+single-site mode; in multi-site mode they are baked into the mounted config.
 
 ## Manual deploys (without CI)
 

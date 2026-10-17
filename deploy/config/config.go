@@ -37,6 +37,15 @@ const (
 	// EmailAdapterLog logs messages (development only).
 	EmailAdapterLog = "log"
 
+	// NotifyChannelLog logs notifications (default).
+	NotifyChannelLog = "log"
+	// NotifyChannelEmail delivers notifications as email.
+	NotifyChannelEmail = "email"
+	// NotifyChannelTelegram delivers notifications via Telegram.
+	NotifyChannelTelegram = "telegram"
+	// NotifyChannelWhatsApp delivers notifications via WhatsApp.
+	NotifyChannelWhatsApp = "whatsapp"
+
 	// ClientIPSourceRemote trusts only the TCP peer (secure default).
 	ClientIPSourceRemote = "remote"
 	// ClientIPSourceXFF trusts the right-most X-Forwarded-For hop (Cloud Run).
@@ -53,7 +62,7 @@ type Config struct {
 	Image   ImageConfig   `mapstructure:"image"`
 	Service ServiceConfig `mapstructure:"service"`
 	SPA     SPAConfig     `mapstructure:"spa"`
-	Email   EmailConfig   `mapstructure:"email"`
+	Notify  NotifyConfig  `mapstructure:"notify"`
 	Usage   UsageConfig   `mapstructure:"usage"`
 	Secrets SecretsConfig `mapstructure:"secrets"`
 
@@ -95,11 +104,17 @@ type SPAConfig struct {
 	ProxyURL string `mapstructure:"proxy_url" validate:"omitempty,url"`
 }
 
-// EmailConfig selects the email adapter of the deployed service (single-site
-// mode only; required when no sites are configured).
+// EmailConfig selects the email adapter when notify.channel = email
+// (single-site mode only).
 type EmailConfig struct {
-	Adapter string `mapstructure:"adapter" validate:"required,oneof=resend smtp log"`
+	Adapter string `mapstructure:"adapter" validate:"omitempty,oneof=resend smtp log"`
 	From    string `mapstructure:"from" validate:"omitempty,address"`
+}
+
+// NotifyConfig selects the notification channel of the single-site deployment.
+type NotifyConfig struct {
+	Channel string      `mapstructure:"channel" validate:"omitempty,oneof=log email"`
+	Email   EmailConfig `mapstructure:"email"`
 }
 
 // UsageConfig tunes rate limiting inside the deployed service.
@@ -110,8 +125,10 @@ type UsageConfig struct {
 // SecretsConfig holds values pushed into Secret Manager. Leave them empty in
 // committed files and supply them via GOSERVE_DEPLOY_SECRETS_* env vars.
 type SecretsConfig struct {
-	CookieSecret string `mapstructure:"cookie_secret"`
-	ResendAPIKey string `mapstructure:"resend_api_key"`
+	CookieSecret     string `mapstructure:"cookie_secret"`
+	ResendAPIKey     string `mapstructure:"resend_api_key"`
+	TelegramBotToken string `mapstructure:"telegram_bot_token"`
+	WhatsAppToken    string `mapstructure:"whatsapp_token"`
 }
 
 // Load reads the deployment config from path with viper (GOSERVE_DEPLOY_* env
@@ -160,11 +177,14 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("spa.bucket", "")
 	v.SetDefault("spa.seed_dir", "../dev/sample-spa")
 	v.SetDefault("spa.proxy_url", "")
-	v.SetDefault("email.adapter", EmailAdapterResend)
-	v.SetDefault("email.from", "")
+	v.SetDefault("notify.channel", NotifyChannelEmail)
+	v.SetDefault("notify.email.adapter", EmailAdapterResend)
+	v.SetDefault("notify.email.from", "")
 	v.SetDefault("usage.client_ip_source", ClientIPSourceXFF)
 	v.SetDefault("secrets.cookie_secret", "")
 	v.SetDefault("secrets.resend_api_key", "")
+	v.SetDefault("secrets.telegram_bot_token", "")
+	v.SetDefault("secrets.whatsapp_token", "")
 }
 
 func init() {
@@ -172,17 +192,15 @@ func init() {
 }
 
 // validateConfigStruct enforces the cross-field rules mirrored from the app:
-// in single-site mode the sender needs a from address and a target, in
-// multi-site mode each site needs a valid, unique hostname. The cookie secret
-// is always required so the deployed service starts under the default
-// ip-and-cookie strategy; the resend key is required whenever the deployed
-// sites use the resend adapter.
+// in single-site mode the email sender needs a from address, in multi-site
+// mode each site needs a valid, unique hostname and the secret required by
+// its notification channel. The cookie secret is always required so the
+// deployed service starts under the default ip-and-cookie strategy.
 func validateConfigStruct(sl validator.StructLevel) {
 	c := sl.Current().Interface().(Config)
-	// replaced by field-level via engine.Struct(c)?? No - Instance() unwraps pointer.
 
 	seen := make(map[string]struct{}, len(c.Sites))
-	needsResendKey := false
+	needsResendKey, needsTelegramToken, needsWhatsAppToken := false, false, false
 	for i, site := range c.Sites {
 		host, _ := site["host"].(string)
 		if err := engine.Var(host, "hostname"); err != nil {
@@ -194,27 +212,45 @@ func validateConfigStruct(sl validator.StructLevel) {
 			}
 			seen[host] = struct{}{}
 		}
-		if email, ok := site["email"].(map[string]any); ok {
-			if adapter, _ := email["adapter"].(string); adapter == EmailAdapterResend {
-				needsResendKey = true
+		if notify, ok := site["notify"].(map[string]any); ok {
+			channel, _ := notify["channel"].(string)
+			switch channel {
+			case NotifyChannelEmail:
+				if email, ok := notify["email"].(map[string]any); ok {
+					if adapter, _ := email["adapter"].(string); adapter == EmailAdapterResend {
+						needsResendKey = true
+					}
+				}
+			case NotifyChannelTelegram:
+				needsTelegramToken = true
+			case NotifyChannelWhatsApp:
+				needsWhatsAppToken = true
 			}
 		}
 	}
 	if needsResendKey && c.Secrets.ResendAPIKey == "" {
 		sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "a site uses the resend adapter")
 	}
+	if needsTelegramToken && c.Secrets.TelegramBotToken == "" {
+		sl.ReportError(c.Secrets.TelegramBotToken, "Secrets.TelegramBotToken", "secrets.telegram_bot_token", "required", "a site uses the telegram channel")
+	}
+	if needsWhatsAppToken && c.Secrets.WhatsAppToken == "" {
+		sl.ReportError(c.Secrets.WhatsAppToken, "Secrets.WhatsAppToken", "secrets.whatsapp_token", "required", "a site uses the whatsapp channel")
+	}
 
-	// Single-site (fallback) mode: the top-level spa/email keys are deployed
+	// Single-site (fallback) mode: the top-level spa/notify keys are deployed
 	// as environment variables.
 	if len(c.Sites) == 0 {
 		if c.SPA.Mode == SPAModeProxy && c.SPA.ProxyURL == "" {
 			sl.ReportError(c.SPA.ProxyURL, "SPA.ProxyURL", "spa.proxy_url", "required", "spa.mode = proxy")
 		}
-		if c.Email.Adapter == EmailAdapterResend && c.Secrets.ResendAPIKey == "" {
-			sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "email.adapter = resend")
-		}
-		if c.Email.From == "" {
-			sl.ReportError(c.Email.From, "Email.From", "email.from", "required", "single-site mode")
+		if c.Notify.Channel == NotifyChannelEmail {
+			if c.Notify.Email.Adapter == EmailAdapterResend && c.Secrets.ResendAPIKey == "" {
+				sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "email.adapter = resend")
+			}
+			if c.Notify.Email.From == "" {
+				sl.ReportError(c.Notify.Email.From, "Notify.Email.From", "notify.email.from", "required", "single-site email channel")
+			}
 		}
 	}
 	if c.Secrets.CookieSecret == "" {

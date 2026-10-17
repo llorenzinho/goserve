@@ -11,16 +11,16 @@ import (
 	"time"
 
 	"goserve/internal/config"
-	"goserve/internal/email"
 	"goserve/internal/limiter"
 	"goserve/internal/middleware"
+	"goserve/internal/notify"
 	"goserve/internal/ratelimit"
 	"goserve/internal/sites"
 )
 
 // newTestSite builds a site bundle with the sender and store, ready to be
 // injected into a request context.
-func newTestSite(sender email.Sender, store ratelimit.Store) *sites.Site {
+func newTestSite(sender notify.Sender, store ratelimit.Store) *sites.Site {
 	cfg := config.UsageConfig{
 		Strategy:                config.UsageStrategyIP,
 		MaxSendsPerWindow:       5,
@@ -53,10 +53,10 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 type fakeSender struct {
 	id  string
 	err error
-	got email.Message
+	got notify.Message
 }
 
-func (f *fakeSender) Send(_ context.Context, msg email.Message) (string, error) {
+func (f *fakeSender) Send(_ context.Context, msg notify.Message) (string, error) {
 	f.got = msg
 	if f.err != nil {
 		return "", f.err
@@ -89,15 +89,15 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-func TestSendEmailHappyPath(t *testing.T) {
+func TestSendNotifyHappyPath(t *testing.T) {
 	sender := &fakeSender{id: "m-1"}
 	h := testHandlers()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/email", strings.NewReader(
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notify", strings.NewReader(
 		`{"to":["a@example.com","Name <b@example.com>"],"subject":"Hi","text":"body"}`))
 	req = siteRequest(req, newTestSite(sender, &fakeStore{}))
 	rec := httptest.NewRecorder()
-	h.SendEmail(rec, req)
+	h.SendNotify(rec, req)
 
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
@@ -115,17 +115,35 @@ func TestSendEmailHappyPath(t *testing.T) {
 	}
 }
 
-func TestSendEmailWithoutSite(t *testing.T) {
+func TestSendNotifySubjectOptional(t *testing.T) {
+	sender := &fakeSender{id: "m-2"}
+	h := testHandlers()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notify", strings.NewReader(
+		`{"to":["a@example.com"],"text":"no subject here"}`))
+	req = siteRequest(req, newTestSite(sender, &fakeStore{}))
+	rec := httptest.NewRecorder()
+	h.SendNotify(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 (subject optional): %s", rec.Code, rec.Body.String())
+	}
+	if sender.got.Subject != "" {
+		t.Errorf("subject = %q, want empty", sender.got.Subject)
+	}
+}
+
+func TestSendNotifyWithoutSite(t *testing.T) {
 	h := testHandlers()
 	rec := httptest.NewRecorder()
-	h.SendEmail(rec, httptest.NewRequest(http.MethodPost, "/api/v1/email",
+	h.SendNotify(rec, httptest.NewRequest(http.MethodPost, "/api/v1/notify",
 		strings.NewReader(`{"to":["a@example.com"],"subject":"x","text":"y"}`)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 without a resolved site", rec.Code)
 	}
 }
 
-func TestSendEmailValidation(t *testing.T) {
+func TestSendNotifyValidation(t *testing.T) {
 	tt := []struct {
 		name string
 		json string
@@ -133,8 +151,6 @@ func TestSendEmailValidation(t *testing.T) {
 	}{
 		{"missing to", `{"subject":"x","text":"y"}`, "to is required"},
 		{"empty to", `{"to":[],"subject":"x","text":"y"}`, "to is required"},
-		{"invalid to", `{"to":["nope"],"subject":"x","text":"y"}`, "not a valid email"},
-		{"missing subject", `{"to":["a@example.com"],"text":"y"}`, "subject is required"},
 		{"missing body", `{"to":["a@example.com"],"subject":"x"}`, "text or html"},
 		{"bad json", `{`, "invalid JSON"},
 		{"long subject", `{"to":["a@example.com"],"subject":"` + strings.Repeat("x", 513) + `","text":"y"}`, "subject is too long"},
@@ -144,10 +160,10 @@ func TestSendEmailValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sender := &fakeSender{id: "m"}
 			h := testHandlers()
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/email", strings.NewReader(tc.json))
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/notify", strings.NewReader(tc.json))
 			req = siteRequest(req, newTestSite(sender, &fakeStore{}))
 			rec := httptest.NewRecorder()
-			h.SendEmail(rec, req)
+			h.SendNotify(rec, req)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
 			}
@@ -161,13 +177,13 @@ func TestSendEmailValidation(t *testing.T) {
 	}
 }
 
-func TestSendEmailSenderError(t *testing.T) {
+func TestSendNotifySenderError(t *testing.T) {
 	h := testHandlers()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/email",
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notify",
 		strings.NewReader(`{"to":["a@example.com"],"subject":"S","text":"T"}`))
 	req = siteRequest(req, newTestSite(&fakeSender{err: errBoom}, &fakeStore{}))
 	rec := httptest.NewRecorder()
-	h.SendEmail(rec, req)
+	h.SendNotify(rec, req)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}

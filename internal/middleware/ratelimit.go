@@ -7,10 +7,10 @@ import (
 	"strconv"
 )
 
-// RateLimit enforces the resolved site's email send limit. Every request is
-// recorded against the site's keys (blocked attempts count toward usage); a
-// denied request responds 429 with a Retry-After header and X-RateLimit-*
-// headers. Requires the Site middleware to have resolved a site.
+// RateLimit enforces the resolved site's notification send limit. Every
+// request is recorded against the site's keys (blocked attempts count toward
+// usage); a denied request responds 429 with a Retry-After header and
+// X-RateLimit-* headers. Requires the Site middleware to have resolved a site.
 func RateLimit(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,13 +34,13 @@ func RateLimit(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			if !res.Allowed {
-				logger.Warn("email rate limit exceeded",
+				logger.Warn("notification rate limit exceeded",
 					"client_id", site.Limiter.ClientID(r),
 					"count", res.Count,
 					"limit", res.Limit,
 					"retry_after", res.RetryAfter.String(),
 				)
-				writeRateLimitError(w, http.StatusTooManyRequests, "email send limit exceeded", res.RetryAfter)
+				writeRateLimitError(w, http.StatusTooManyRequests, "notification send limit exceeded", res.RetryAfter)
 				return
 			}
 			next.ServeHTTP(w, r)

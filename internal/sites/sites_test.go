@@ -24,7 +24,7 @@ func testConfig(t *testing.T) config.Config {
 		IndexDocument: "index.html",
 		Local:         config.LocalConfig{Dir: t.TempDir()},
 	}
-	emailCfg := config.EmailConfig{Adapter: config.EmailAdapterLog, From: "a@example.com"}
+	emailCfg := config.NotifyConfig{Channel: config.NotifyChannelLog}
 	usage := config.UsageConfig{
 		Strategy:                config.UsageStrategyIP,
 		MaxSendsPerWindow:       10,
@@ -33,7 +33,7 @@ func testConfig(t *testing.T) config.Config {
 		CookieName:              "gs_id",
 		CookieSecret:            "test-secret",
 	}
-	return config.Config{SPA: spa, Email: emailCfg, Usage: usage}
+	return config.Config{SPA: spa, Notify: emailCfg, Usage: usage}
 }
 
 func TestBuildFallbackMatchesAnyHost(t *testing.T) {
@@ -54,8 +54,8 @@ func TestBuildFallbackMatchesAnyHost(t *testing.T) {
 func TestBuildSitesResolveAndRejectUnknown(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sites = []config.SiteConfig{
-		{Host: "dge.ferroeacciaio.it", SPA: cfg.SPA, Email: cfg.Email},
-		{Host: "b.example.com", SPA: cfg.SPA, Email: cfg.Email},
+		{Host: "dge.ferroeacciaio.it", SPA: cfg.SPA, Notify: cfg.Notify},
+		{Host: "b.example.com", SPA: cfg.SPA, Notify: cfg.Notify},
 	}
 	reg, err := Build(cfg, testLogger())
 	if err != nil {
@@ -78,9 +78,9 @@ func TestSiteEffectiveUsage(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sites = []config.SiteConfig{
 		{
-			Host:  "dge.ferroeacciaio.it",
-			SPA:   cfg.SPA,
-			Email: cfg.Email,
+			Host:   "dge.ferroeacciaio.it",
+			SPA:    cfg.SPA,
+			Notify: cfg.Notify,
 			Usage: config.SiteUsageConfig{
 				MaxSendsPerWindow:       5,
 				MaxRecipientsPerRequest: 3,

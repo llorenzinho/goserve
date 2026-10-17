@@ -18,8 +18,11 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	if cfg.Email.Adapter != EmailAdapterLog {
-		t.Errorf("default adapter = %q, want %q", cfg.Email.Adapter, EmailAdapterLog)
+	if cfg.Notify.Channel != NotifyChannelLog {
+		t.Errorf("default channel = %q, want %q", cfg.Notify.Channel, NotifyChannelLog)
+	}
+	if cfg.Notify.Email.Adapter != EmailAdapterLog {
+		t.Errorf("default email adapter = %q, want %q", cfg.Notify.Email.Adapter, EmailAdapterLog)
 	}
 	if cfg.SPA.Mode != SPAModeLocal {
 		t.Errorf("default spa mode = %q, want %q", cfg.SPA.Mode, SPAModeLocal)
@@ -42,9 +45,10 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadEnvOverrides(t *testing.T) {
-	t.Setenv("GOSERVE_EMAIL_ADAPTER", "smtp")
-	t.Setenv("GOSERVE_EMAIL_SMTP_HOST", "mailpit")
-	t.Setenv("GOSERVE_EMAIL_SMTP_PORT", "2525")
+	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
+	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "smtp")
+	t.Setenv("GOSERVE_NOTIFY_EMAIL_SMTP_HOST", "mailpit")
+	t.Setenv("GOSERVE_NOTIFY_EMAIL_SMTP_PORT", "2525")
 	t.Setenv("GOSERVE_SPA_MODE", "s3")
 	t.Setenv("GOSERVE_SPA_S3_BUCKET", "spa-assets")
 	t.Setenv("GOSERVE_USAGE_MAX_SENDS_PER_WINDOW", "12")
@@ -56,14 +60,17 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	if cfg.Email.Adapter != EmailAdapterSMTP {
-		t.Errorf("adapter = %q, want smtp", cfg.Email.Adapter)
+	if cfg.Notify.Channel != NotifyChannelEmail {
+		t.Errorf("channel = %q, want email", cfg.Notify.Channel)
 	}
-	if cfg.Email.SMTP.Host != "mailpit" {
-		t.Errorf("smtp host = %q, want mailpit", cfg.Email.SMTP.Host)
+	if cfg.Notify.Email.Adapter != EmailAdapterSMTP {
+		t.Errorf("adapter = %q, want smtp", cfg.Notify.Email.Adapter)
 	}
-	if cfg.Email.SMTP.Port != 2525 {
-		t.Errorf("smtp port = %d, want 2525", cfg.Email.SMTP.Port)
+	if cfg.Notify.Email.SMTP.Host != "mailpit" {
+		t.Errorf("smtp host = %q, want mailpit", cfg.Notify.Email.SMTP.Host)
+	}
+	if cfg.Notify.Email.SMTP.Port != 2525 {
+		t.Errorf("smtp port = %d, want 2525", cfg.Notify.Email.SMTP.Port)
 	}
 	if cfg.SPA.Mode != SPAModeS3 || cfg.SPA.S3.Bucket != "spa-assets" {
 		t.Errorf("spa = %+v, want s3/spa-assets", cfg.SPA)
@@ -81,7 +88,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 
 func TestLoadInvalidAdapter(t *testing.T) {
 	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_EMAIL_ADAPTER", "smoke-signals")
+	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
+	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "smoke-signals")
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load() succeeded, want error for unknown adapter")
@@ -140,13 +148,39 @@ func TestLoadProxyEmptyURL(t *testing.T) {
 
 func TestLoadResendRequiresAPIKey(t *testing.T) {
 	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_EMAIL_ADAPTER", "resend")
+	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
+	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "resend")
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load() succeeded, want error when resend api key missing")
 	}
 	if !strings.Contains(err.Error(), "email.resend.api_key is required") {
 		t.Errorf("error = %q, want resend api key required message", err)
+	}
+}
+
+func TestLoadTelegramRequiresToken(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "telegram")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded, want error when telegram bot_token missing")
+	}
+	if !strings.Contains(err.Error(), "telegram.bot_token is required") {
+		t.Errorf("error = %q, want telegram token message", err)
+	}
+}
+
+func TestLoadWhatsAppRequiresToken(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "whatsapp")
+	t.Setenv("GOSERVE_NOTIFY_WHATSAPP_PHONE_NUMBER_ID", "123")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() succeeded, want error when whatsapp token missing")
+	}
+	if !strings.Contains(err.Error(), "whatsapp.token is required") {
+		t.Errorf("error = %q, want whatsapp token message", err)
 	}
 }
 
@@ -269,11 +303,13 @@ sites:
       mode: gcs
       gcs:
         bucket: test
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
-      resend:
-        api_key: re_123
+    notify:
+      channel: email
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
+        resend:
+          api_key: re_123
     usage:
       max_sends_per_window: 50
       max_recipients_per_request: 10
@@ -293,8 +329,11 @@ sites:
 	if site.SPA.Mode != SPAModeGCS || site.SPA.GCS.Bucket != "test" {
 		t.Errorf("spa = %+v", site.SPA)
 	}
-	if site.Email.From != "dge <no-reply@dge.ferroeacciaio.it>" || site.Email.Resend.APIKey != "re_123" {
-		t.Errorf("email = %+v", site.Email)
+	if site.Notify.Channel != NotifyChannelEmail {
+		t.Errorf("channel = %q", site.Notify.Channel)
+	}
+	if site.Notify.Email.From != "dge <no-reply@dge.ferroeacciaio.it>" || site.Notify.Email.Resend.APIKey != "re_123" {
+		t.Errorf("email = %+v", site.Notify.Email)
 	}
 	if site.Usage.MaxSendsPerWindow != 50 || site.Usage.MaxRecipientsPerRequest != 10 || site.Usage.Window != 30*time.Minute {
 		t.Errorf("usage = %+v", site.Usage)
@@ -307,7 +346,7 @@ func TestLoadSitesInvalidHostname(t *testing.T) {
 sites:
   - host: "Not-A-Host!"
     spa: { mode: local, local: { dir: dev } }
-    email: { adapter: log, from: "a@b.c" }
+    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -324,10 +363,10 @@ func TestLoadSitesDuplicateHost(t *testing.T) {
 sites:
   - host: dge.ferroeacciaio.it
     spa: { mode: local, local: { dir: dev } }
-    email: { adapter: log, from: "a@b.c" }
+    notify: { channel: log }
   - host: dge.ferroeacciaio.it
     spa: { mode: local, local: { dir: dev } }
-    email: { adapter: log, from: "a@b.c" }
+    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -344,7 +383,7 @@ func TestLoadSitesGCSRequiresBucket(t *testing.T) {
 sites:
   - host: dge.ferroeacciaio.it
     spa: { mode: gcs }
-    email: { adapter: log, from: "a@b.c" }
+    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -361,7 +400,7 @@ func TestLoadSitesResendRequiresKey(t *testing.T) {
 sites:
   - host: dge.ferroeacciaio.it
     spa: { mode: gcs, gcs: { bucket: test } }
-    email: { adapter: resend, from: "a@b.c" }
+    notify: { channel: email, email: { adapter: resend, from: "a@b.c" } }
 `))
 	_, err := Load()
 	if err == nil {

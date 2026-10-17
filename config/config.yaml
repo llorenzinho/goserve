@@ -1,7 +1,8 @@
 # goserve configuration.
 #
 # Every key can be overridden by an environment variable: prefix GOSERVE_,
-# nested keys joined with "_". Example: email.smtp.host -> GOSERVE_EMAIL_SMTP_HOST.
+# nested keys joined with "_". Example: notify.email.smtp.host ->
+# GOSERVE_NOTIFY_EMAIL_SMTP_HOST.
 #
 # A config file is optional; the server runs on defaults + env vars alone.
 
@@ -44,21 +45,34 @@ spa:
     url: ""           # required when mode = proxy, e.g. https://app.example.com
     flush_interval: 0s
 
-email:
-  # How to send emails: log | smtp | resend
-  adapter: log
-  from: "goserve <no-reply@example.com>"
+notify:
+  # Notification channel: log | email | telegram | whatsapp
+  channel: log
 
-  smtp:
-    host: localhost
-    port: 1025
-    username: ""
-    password: ""
-    insecure_skip_verify: false
+  email:
+    # Email adapter (channel = email): log | smtp | resend
+    adapter: log
+    from: "goserve <no-reply@example.com>"
 
-  resend:
-    api_key: ""       # required when adapter = resend
-    base_url: https://api.resend.com
+    smtp:
+      host: localhost
+      port: 1025
+      username: ""
+      password: ""
+      insecure_skip_verify: false
+
+    resend:
+      api_key: ""       # required when adapter = resend
+      base_url: https://api.resend.com
+
+  telegram:
+    bot_token: ""       # required when channel = telegram
+    chat_ids: []        # default recipients when the request has no "to"
+
+  whatsapp:
+    phone_number_id: "" # required when channel = whatsapp
+    token: ""           # required when channel = whatsapp
+    to: []              # default recipients when the request has no "to"
 
 usage:
   # Rate-limiting strategy: ip | cookie | ip-and-cookie.

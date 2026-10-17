@@ -1,5 +1,5 @@
 // Package api implements the HTTP handlers exposed by the server: health,
-// email sending and per-client usage.
+// notification sending and per-client usage.
 package api
 
 import (
@@ -13,12 +13,12 @@ import (
 
 	"github.com/go-playground/validator/v10"
 
-	"goserve/internal/email"
 	"goserve/internal/middleware"
+	"goserve/internal/notify"
 	"goserve/internal/validate"
 )
 
-const maxEmailBody = 1 << 20 // 1 MiB
+const maxNotifyBody = 1 << 20 // 1 MiB
 
 // Handlers bundles the dependencies of every API route. Sender and usage
 // budget come from the site resolved by the middleware chain.
@@ -31,13 +31,15 @@ func NewHandlers(logger *slog.Logger) *Handlers {
 	return &Handlers{logger: logger}
 }
 
-// sendEmailRequest is the accepted JSON payload for POST /api/v1/email. Its
+// sendNotifyRequest is the accepted JSON payload for POST /api/v1/notify. Its
 // validation rules are declared as validator tags; at least one of text/html
-// is enforced with required_without. The recipient cap is enforced separately
-// from configuration so the limit stays operator-tunable.
-type sendEmailRequest struct {
-	To      []string `json:"to" validate:"required,min=1,dive,address"`
-	Subject string   `json:"subject" validate:"required,max=512"`
+// is enforced with required_without. Recipient identifiers are channel
+// specific (email addresses, chat ids or phone numbers) and validated by the
+// notify adapter, not here. The recipient cap is enforced separately from
+// configuration so the limit stays operator-tunable.
+type sendNotifyRequest struct {
+	To      []string `json:"to" validate:"required,min=1,max=64"`
+	Subject string   `json:"subject" validate:"omitempty,max=512"`
 	Text    string   `json:"text,omitempty" validate:"required_without=HTML"`
 	HTML    string   `json:"html,omitempty" validate:"required_without=Text"`
 }
@@ -47,21 +49,21 @@ func (h *Handlers) Health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
-// SendEmail validates and dispatches an email through the resolved site's
-// sender, enforcing the site's per-request recipient cap.
-func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
+// SendNotify validates and dispatches a notification through the resolved
+// site's channel, enforcing the site's per-request recipient cap.
+func (h *Handlers) SendNotify(w http.ResponseWriter, r *http.Request) {
 	site, ok := middleware.SiteFrom(r.Context())
 	if !ok || site == nil {
 		http.Error(w, "site not resolved", http.StatusServiceUnavailable)
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxEmailBody))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxNotifyBody))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
-	var req sendEmailRequest
+	var req sendNotifyRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
@@ -70,13 +72,13 @@ func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("to: too many recipients (max %d)", n))
 		return
 	}
-	if err := validateSendRequest(&req); err != nil {
+	if err := validateNotifyRequest(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	ctx := r.Context()
-	msg := email.Message{
+	msg := notify.Message{
 		To:      req.To,
 		Subject: req.Subject,
 		Text:    req.Text,
@@ -84,16 +86,16 @@ func (h *Handlers) SendEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := site.Sender.Send(ctx, msg)
 	if err != nil {
-		h.logger.Error("email send failed", "error", err, "to", msg.To)
-		writeJSONError(w, http.StatusBadGateway, "failed to send email")
+		h.logger.Error("notification send failed", "error", err, "to", msg.To)
+		writeJSONError(w, http.StatusBadGateway, "failed to send notification")
 		return
 	}
 
-	h.logger.Info("email accepted", "message_id", id, "to", msg.To, "subject", msg.Subject)
+	h.logger.Info("notification accepted", "message_id", id, "to", msg.To, "subject", msg.Subject)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "id": id})
 }
 
-// Usage reports the current email usage for the resolved site and client.
+// Usage reports the current notification usage for the resolved site and client.
 func (h *Handlers) Usage(w http.ResponseWriter, r *http.Request) {
 	site, ok := middleware.SiteFrom(r.Context())
 	if !ok || site == nil {
@@ -119,9 +121,9 @@ func (h *Handlers) Usage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// validateSendRequest runs the request through the shared validator and maps the
-// failing tags to concise, user-facing messages.
-func validateSendRequest(req *sendEmailRequest) error {
+// validateNotifyRequest runs the request through the shared validator and maps
+// the failing tags to concise, user-facing messages.
+func validateNotifyRequest(req *sendNotifyRequest) error {
 	if err := validate.Engine.Struct(req); err != nil {
 		return describeValidationErrors(err)
 	}
@@ -152,10 +154,8 @@ func describeFieldError(fe validator.FieldError) string {
 		return "text or html body is required"
 	case fe.Field() == "To" && (fe.Tag() == "required" || fe.Tag() == "min"):
 		return "to is required"
-	case fe.Tag() == "address":
-		return fmt.Sprintf("to: %q is not a valid email address", fe.Value())
-	case fe.Field() == "Subject" && fe.Tag() == "required":
-		return "subject is required"
+	case fe.Field() == "To" && fe.Tag() == "max":
+		return "to: too many recipients"
 	case fe.Field() == "Subject" && fe.Tag() == "max":
 		return "subject is too long (max 512 chars)"
 	default:

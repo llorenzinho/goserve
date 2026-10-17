@@ -58,8 +58,8 @@ func ProvideAll(i *do.RootScope, cfg config.Config) {
 
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /healthz", h.Health)
-		mux.Handle("POST /api/v1/email", middleware.Chain(
-			http.HandlerFunc(h.SendEmail),
+		mux.Handle("POST /api/v1/notify", middleware.Chain(
+			http.HandlerFunc(h.SendNotify),
 			append(base, site, clientID, middleware.RateLimit(l))...,
 		))
 		mux.Handle("GET /api/v1/usage", middleware.Chain(

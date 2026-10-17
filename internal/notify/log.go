@@ -1,4 +1,4 @@
-package email
+package notify
 
 import (
 	"context"
@@ -7,8 +7,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// LogSender "delivers" by logging the message. It is the default adapter and is
-// ideal for development, where no SMTP server is available.
+// LogSender "delivers" by logging the notification. It is the default channel
+// and is ideal for development, where no real provider is configured.
 type LogSender struct {
 	from   string
 	logger *slog.Logger
@@ -24,7 +24,7 @@ func (s *LogSender) Send(ctx context.Context, msg Message) (string, error) {
 		return "", err
 	}
 	id := uuid.NewString()
-	s.logger.Info("email sent via log adapter",
+	s.logger.Info("notification sent via log",
 		"message_id", id,
 		"from", s.from,
 		"to", msg.To,

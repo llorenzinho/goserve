@@ -1,4 +1,4 @@
-package email
+package notify
 
 import (
 	"bufio"
@@ -31,7 +31,7 @@ type SMTPSender struct {
 
 func newSMTPSender(cfg config.EmailConfig, logger *slog.Logger) (*SMTPSender, error) {
 	if cfg.SMTP.Host == "" {
-		return nil, fmt.Errorf("smtp adapter requires email.smtp.host")
+		return nil, fmt.Errorf("smtp adapter requires notify.email.smtp.host")
 	}
 	return &SMTPSender{cfg: cfg, logger: logger}, nil
 }
@@ -104,7 +104,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) (string, error) {
 	}
 
 	id := uuid.NewString()
-	s.logger.Info("email sent via smtp",
+	s.logger.Info("notification sent via smtp",
 		"message_id", id,
 		"from", s.cfg.From,
 		"to", msg.To,

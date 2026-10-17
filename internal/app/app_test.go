@@ -34,9 +34,8 @@ func testConfig(t *testing.T) config.Config {
 			CacheTTL:      0,
 			Local:         config.LocalConfig{Dir: dir},
 		},
-		Email: config.EmailConfig{
-			Adapter: config.EmailAdapterLog,
-			From:    "goserve <no-reply@example.com>",
+		Notify: config.NotifyConfig{
+			Channel: config.NotifyChannelLog,
 		},
 		Usage: config.UsageConfig{
 			Strategy:                config.UsageStrategyIPAndCookie,
@@ -93,7 +92,7 @@ func TestEndToEndThroughRouter(t *testing.T) {
 
 	// First two emails succeed, the third is rate limited.
 	send := func(c *http.Client, jar *cookieJar) int {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/email",
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/notify",
 			bytes.NewBufferString(`{"to":["a@example.com"],"subject":"Hi","text":"body"}`))
 		req.Header.Set("Content-Type", "application/json")
 		for _, ck := range jar.cookies {
@@ -160,16 +159,16 @@ func TestMultiSiteRoutesByHost(t *testing.T) {
 	cfg.Usage.CookieSecure = false
 	cfg.Sites = []config.SiteConfig{
 		{
-			Host:  "a.example.com",
-			SPA:   config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaA}},
-			Email: config.EmailConfig{Adapter: config.EmailAdapterLog, From: "a@example.com"},
-			Usage: config.SiteUsageConfig{MaxSendsPerWindow: 1},
+			Host:   "a.example.com",
+			SPA:    config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaA}},
+			Notify: config.NotifyConfig{Channel: config.NotifyChannelLog},
+			Usage:  config.SiteUsageConfig{MaxSendsPerWindow: 1},
 		},
 		{
-			Host:  "b.example.com",
-			SPA:   config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaB}},
-			Email: config.EmailConfig{Adapter: config.EmailAdapterLog, From: "b@example.com"},
-			Usage: config.SiteUsageConfig{MaxSendsPerWindow: 5},
+			Host:   "b.example.com",
+			SPA:    config.SPAConfig{Mode: config.SPAModeLocal, IndexDocument: "index.html", Local: config.LocalConfig{Dir: spaB}},
+			Notify: config.NotifyConfig{Channel: config.NotifyChannelLog},
+			Usage:  config.SiteUsageConfig{MaxSendsPerWindow: 5},
 		},
 	}
 
@@ -210,7 +209,7 @@ func TestMultiSiteRoutesByHost(t *testing.T) {
 	// Per-site rate limits: site a budget 1, site b budget 5. Same IP, same
 	// cookie jar — budgets are independent per site.
 	send := func(host string, jar *cookieJar) int {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/email",
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/notify",
 			bytes.NewBufferString(`{"to":["x@example.com"],"subject":"Hi","text":"body"}`))
 		req.Host = host
 		req.Header.Set("Content-Type", "application/json")

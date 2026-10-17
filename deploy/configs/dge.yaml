@@ -35,9 +35,11 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    notify:
+      channel: email
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
       max_sends_per_window: 50
       max_recipients_per_request: 10
@@ -49,12 +51,16 @@ spa:
   bucket: ""
   seed_dir: "../dev/sample-spa"
   proxy_url: ""
-email:
-  adapter: resend
-  from: ""
+notify:
+  channel: email
+  email:
+    adapter: resend
+    from: ""
 usage:
   client_ip_source: x_forwarded_for
 
 secrets:
   cookie_secret: ""          # via GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET
   resend_api_key: ""         # via GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY
+  telegram_bot_token: ""     # via GOSERVE_DEPLOY_SECRETS_TELEGRAM_BOT_TOKEN
+  whatsapp_token: ""         # via GOSERVE_DEPLOY_SECRETS_WHATSAPP_TOKEN

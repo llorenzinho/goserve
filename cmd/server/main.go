@@ -37,7 +37,7 @@ func run() error {
 	log := logger.New(cfg.Logger)
 	log.Info("starting goserve",
 		"spa_mode", cfg.SPA.Mode,
-		"email_adapter", cfg.Email.Adapter,
+		"notify_channel", cfg.Notify.Channel,
 		"addr", serverAddr(cfg),
 	)
 

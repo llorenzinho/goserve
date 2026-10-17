@@ -16,8 +16,8 @@ import (
 	"strings"
 
 	"goserve/internal/config"
-	"goserve/internal/email"
 	"goserve/internal/limiter"
+	"goserve/internal/notify"
 	"goserve/internal/ratelimit"
 	"goserve/internal/spa"
 )
@@ -28,8 +28,8 @@ type Site struct {
 	Host string
 	// Handler serves the site's SPA.
 	Handler http.Handler
-	// Sender delivers the site's emails.
-	Sender email.Sender
+	// Sender delivers the site's notifications.
+	Sender notify.Sender
 	// Limiter enforces the site's rate-limit budget.
 	Limiter *limiter.Limiter
 }
@@ -47,7 +47,7 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 	r := &Registry{sites: make(map[string]*Site, len(cfg.Sites))}
 
 	if len(cfg.Sites) == 0 {
-		site, err := buildSite("", cfg.SPA, cfg.Email, cfg.Usage, logger, r)
+		site, err := buildSite("", cfg.SPA, cfg.Notify, cfg.Usage, logger, r)
 		if err != nil {
 			return nil, fmt.Errorf("build site: %w", err)
 		}
@@ -57,7 +57,7 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 
 	for _, sc := range cfg.Sites {
 		host := NormalizeHost(sc.Host)
-		site, err := buildSite(host, sc.SPA, sc.Email, effectiveUsage(cfg.Usage, sc.Usage), logger, r)
+		site, err := buildSite(host, sc.SPA, sc.Notify, effectiveUsage(cfg.Usage, sc.Usage), logger, r)
 		if err != nil {
 			_ = r.Close()
 			return nil, fmt.Errorf("build site %q: %w", host, err)
@@ -67,12 +67,12 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 	return r, nil
 }
 
-func buildSite(host string, spaCfg config.SPAConfig, emailCfg config.EmailConfig, usage config.UsageConfig, logger *slog.Logger, r *Registry) (*Site, error) {
+func buildSite(host string, spaCfg config.SPAConfig, notifyCfg config.NotifyConfig, usage config.UsageConfig, logger *slog.Logger, r *Registry) (*Site, error) {
 	handler, err := spa.Build(spaCfg, logger)
 	if err != nil {
 		return nil, err
 	}
-	sender, err := email.NewSender(emailCfg, logger)
+	sender, err := notify.New(notifyCfg, logger)
 	if err != nil {
 		return nil, err
 	}

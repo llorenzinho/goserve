@@ -1,9 +1,8 @@
-package email
+package notify
 
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"testing"
 )
 
@@ -27,9 +26,5 @@ func TestLogSender(t *testing.T) {
 	}
 	if id == "" {
 		t.Error("Send returned empty message id")
-	}
-	if !strings.HasPrefix(id, "00000000-") {
-		// uuid v4 has a '4' in the version nibble; just assert non-empty here.
-		t.Logf("id = %q (format not asserted)", id)
 	}
 }

@@ -43,11 +43,12 @@ service:
 # When `sites` is non-empty the deployment serves one frontend per hostname.
 # Pulumi renders this list into the app config and mounts it into the container
 # (Secret Manager → /app/config/config.yaml). Requests are routed by the Host
-# header; unknown hosts get 404. Each site has its own SPA backend, email
-# adapter and rate-limit budget.
+# header; unknown hosts get 404. Each site has its own SPA backend, notification
+# channel and rate-limit budget.
 #
-# Per-site resend API keys are injected from secrets.resend_api_key at render
-# time. The top-level spa/email/usage keys below are ignored in this mode.
+# Per-site channel secrets (resend api key, telegram bot token, whatsapp token)
+# are injected from the `secrets` block at render time. The top-level
+# spa/notify/usage keys below are ignored in this mode.
 sites:
   - host: dge.ferroeacciaio.it
     spa:
@@ -55,9 +56,11 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path inside the bucket
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    notify:
+      channel: email                          # log | email | telegram | whatsapp
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
       max_sends_per_window: 50
       max_recipients_per_request: 10
@@ -72,9 +75,11 @@ spa:
   seed_dir: "../dev/sample-spa"            # assets uploaded into a created bucket
   proxy_url: ""                            # required when mode = proxy
 
-email:
-  adapter: resend                          # resend | smtp | log
-  from: "no-reply@example.com"             # required in single-site mode
+notify:
+  channel: email                           # log | email
+  email:
+    adapter: resend                        # resend | smtp | log
+    from: "no-reply@example.com"           # required when channel = email
 
 usage:
   client_ip_source: x_forwarded_for        # remote | x_forwarded_for (Cloud Run)
@@ -83,3 +88,5 @@ usage:
 secrets:
   cookie_secret: ""                        # required (rate-limit cookie signing)
   resend_api_key: ""                       # required when any site uses resend
+  telegram_bot_token: ""                   # required when any site uses telegram
+  whatsapp_token: ""                       # required when any site uses whatsapp

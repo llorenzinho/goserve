@@ -180,13 +180,13 @@ func TestRateLimitWithoutSiteFailsClosed(t *testing.T) {
 
 func TestSiteMiddlewareRoutesByHost(t *testing.T) {
 	spaCfg := config.SPAConfig{Mode: config.SPAModeLocal, Local: config.LocalConfig{Dir: t.TempDir()}}
-	emailCfg := config.EmailConfig{Adapter: config.EmailAdapterLog, From: "x@example.com"}
+	notifyCfg := config.NotifyConfig{Channel: config.NotifyChannelLog}
 	siteCfg := config.Config{
-		Usage: testConfig(),
-		SPA:   spaCfg,
-		Email: emailCfg,
+		Usage:  testConfig(),
+		SPA:    spaCfg,
+		Notify: notifyCfg,
 		Sites: []config.SiteConfig{
-			{Host: "dge.ferroeacciaio.it", SPA: spaCfg, Email: emailCfg},
+			{Host: "dge.ferroeacciaio.it", SPA: spaCfg, Notify: notifyCfg},
 		},
 	}
 	reg, err := sites.Build(siteCfg, testLogger())
@@ -232,8 +232,8 @@ func TestSiteMiddlewareRoutesByHost(t *testing.T) {
 
 func TestSiteMiddlewareFallbackMatchesAnyHost(t *testing.T) {
 	spaCfg := config.SPAConfig{Mode: config.SPAModeLocal, Local: config.LocalConfig{Dir: t.TempDir()}}
-	emailCfg := config.EmailConfig{Adapter: config.EmailAdapterLog, From: "x@example.com"}
-	reg, err := sites.Build(config.Config{Usage: testConfig(), SPA: spaCfg, Email: emailCfg}, testLogger())
+	notifyCfg := config.NotifyConfig{Channel: config.NotifyChannelLog}
+	reg, err := sites.Build(config.Config{Usage: testConfig(), SPA: spaCfg, Notify: notifyCfg}, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

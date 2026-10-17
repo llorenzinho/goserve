@@ -274,8 +274,9 @@ func containerEnv(cfg config.Config, sitesMode bool) (cloudrunv2.ServiceTemplate
 	}
 
 	env = append(env,
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_EMAIL_ADAPTER"), Value: pulumi.String(cfg.Email.Adapter)},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_EMAIL_FROM"), Value: pulumi.String(cfg.Email.From)},
+		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_CHANNEL"), Value: pulumi.String(cfg.Notify.Channel)},
+		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_ADAPTER"), Value: pulumi.String(cfg.Notify.Email.Adapter)},
+		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_FROM"), Value: pulumi.String(cfg.Notify.Email.From)},
 		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_COOKIE_SECURE"), Value: pulumi.String("true")},
 		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_CLIENT_IP_SOURCE"), Value: pulumi.String(cfg.Usage.ClientIPSource)},
 		&cloudrunv2.ServiceTemplateContainerEnvArgs{
@@ -288,10 +289,10 @@ func containerEnv(cfg config.Config, sitesMode bool) (cloudrunv2.ServiceTemplate
 			},
 		},
 	)
-	switch cfg.Email.Adapter {
+	switch cfg.Notify.Email.Adapter {
 	case config.EmailAdapterResend:
 		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("GOSERVE_EMAIL_RESEND_API_KEY"),
+			Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY"),
 			ValueSource: &cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs{
 				SecretKeyRef: &cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs{
 					Secret:  pulumi.String(resendSecretID),
@@ -340,21 +341,42 @@ func siteBuckets(cfg config.Config) []string {
 }
 
 // renderAppConfig produces the goserve application config YAML for multi-site
-// mode: the sites list (verbatim) plus the global usage block. The resend API
-// key is injected into every resend site from the deployment secrets; the
-// whole document lives in Secret Manager, so it is encrypted at rest.
+// mode: the sites list (verbatim) plus the global usage block. The channel
+// secrets (resend API key, telegram bot token, whatsapp token) are injected
+// into each site's notify block from the deployment secrets; the whole
+// document lives in Secret Manager, so it is encrypted at rest.
 func renderAppConfig(cfg config.Config) (string, error) {
 	sites := make([]map[string]any, 0, len(cfg.Sites))
 	for _, site := range cfg.Sites {
 		s := deepCopyMap(site)
-		if email, ok := s["email"].(map[string]any); ok {
-			if adapter, _ := email["adapter"].(string); adapter == config.EmailAdapterResend {
-				resend, _ := email["resend"].(map[string]any)
-				if resend == nil {
-					resend = map[string]any{}
-					email["resend"] = resend
+		if notify, ok := s["notify"].(map[string]any); ok {
+			channel, _ := notify["channel"].(string)
+			switch channel {
+			case config.NotifyChannelEmail:
+				if email, ok := notify["email"].(map[string]any); ok {
+					if adapter, _ := email["adapter"].(string); adapter == config.EmailAdapterResend {
+						resend, _ := email["resend"].(map[string]any)
+						if resend == nil {
+							resend = map[string]any{}
+							email["resend"] = resend
+						}
+						resend["api_key"] = cfg.Secrets.ResendAPIKey
+					}
 				}
-				resend["api_key"] = cfg.Secrets.ResendAPIKey
+			case config.NotifyChannelTelegram:
+				telegram, _ := notify["telegram"].(map[string]any)
+				if telegram == nil {
+					telegram = map[string]any{}
+					notify["telegram"] = telegram
+				}
+				telegram["bot_token"] = cfg.Secrets.TelegramBotToken
+			case config.NotifyChannelWhatsApp:
+				wa, _ := notify["whatsapp"].(map[string]any)
+				if wa == nil {
+					wa = map[string]any{}
+					notify["whatsapp"] = wa
+				}
+				wa["token"] = cfg.Secrets.WhatsAppToken
 			}
 		}
 		sites = append(sites, s)

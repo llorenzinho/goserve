@@ -1,4 +1,4 @@
-package email
+package notify
 
 import (
 	"bufio"
@@ -24,15 +24,11 @@ func TestSMTPSender(t *testing.T) {
 	go serveOneSMTP(ln, received, serverErr)
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	cfg := config.EmailConfig{
+	sender, err := newSMTPSender(config.EmailConfig{
 		Adapter: config.EmailAdapterSMTP,
 		From:    "sender@example.com",
-		SMTP: config.SMTPConfig{
-			Host: "127.0.0.1",
-			Port: port,
-		},
-	}
-	sender, err := newSMTPSender(cfg, testLogger())
+		SMTP:    config.SMTPConfig{Host: "127.0.0.1", Port: port},
+	}, testLogger())
 	if err != nil {
 		t.Fatalf("newSMTPSender: %v", err)
 	}

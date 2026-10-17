@@ -21,8 +21,11 @@ project: my-gcp-project
 region: europe-west1
 image:
   ref: europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:abcdef
-email:
-  from: "no-reply@example.com"
+notify:
+  channel: email
+  email:
+    adapter: resend
+    from: "no-reply@example.com"
 secrets:
   cookie_secret: test-secret
   resend_api_key: re_123
@@ -46,8 +49,11 @@ func TestLoadMinimal(t *testing.T) {
 	if cfg.SPA.Mode != SPAModeGCS {
 		t.Errorf("spa mode = %q, want gcs", cfg.SPA.Mode)
 	}
-	if cfg.Email.Adapter != EmailAdapterResend {
-		t.Errorf("email adapter = %q, want resend", cfg.Email.Adapter)
+	if cfg.Notify.Channel != NotifyChannelEmail {
+		t.Errorf("channel = %q, want email", cfg.Notify.Channel)
+	}
+	if cfg.Notify.Email.Adapter != EmailAdapterResend {
+		t.Errorf("email adapter = %q, want resend", cfg.Notify.Email.Adapter)
 	}
 	if cfg.Usage.ClientIPSource != ClientIPSourceXFF {
 		t.Errorf("client_ip_source = %q, want x_forwarded_for", cfg.Usage.ClientIPSource)
@@ -62,7 +68,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("GOSERVE_DEPLOY_SERVICE_NAME", "acme-web")
 	t.Setenv("GOSERVE_DEPLOY_SPA_MODE", "proxy")
 	t.Setenv("GOSERVE_DEPLOY_SPA_PROXY_URL", "https://app.example.com")
-	t.Setenv("GOSERVE_DEPLOY_EMAIL_ADAPTER", "log")
+	t.Setenv("GOSERVE_DEPLOY_NOTIFY_EMAIL_ADAPTER", "log")
 	t.Setenv("GOSERVE_DEPLOY_IMAGE_REF", "europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:defabc")
 	t.Setenv("GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET", "env-secret")
 	t.Setenv("GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY", "")
@@ -80,8 +86,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if cfg.SPA.Mode != SPAModeProxy || cfg.SPA.ProxyURL != "https://app.example.com" {
 		t.Errorf("spa = %+v", cfg.SPA)
 	}
-	if cfg.Email.Adapter != EmailAdapterLog {
-		t.Errorf("email adapter = %q, want log", cfg.Email.Adapter)
+	if cfg.Notify.Email.Adapter != EmailAdapterLog {
+		t.Errorf("email adapter = %q, want log", cfg.Notify.Email.Adapter)
 	}
 	if cfg.Image.Ref != "europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:defabc" {
 		t.Errorf("image ref = %q, want env override", cfg.Image.Ref)
@@ -115,9 +121,11 @@ sites:
       mode: gcs
       gcs:
         bucket: test
-    email:
-      adapter: resend
-      from: "dge <no-reply@dge.ferroeacciaio.it>"
+    notify:
+      channel: email
+      email:
+        adapter: resend
+        from: "dge <no-reply@dge.ferroeacciaio.it>"
     usage:
       max_sends_per_window: 50
 secrets:
@@ -166,7 +174,7 @@ image:
   ref: europe-west1-docker.pkg.dev/p/r/goserve@sha256:abc
 sites:
   - host: dge.ferroeacciaio.it
-    email: { adapter: resend }
+    notify: { channel: email, email: { adapter: resend } }
 secrets:
   cookie_secret: x
 `
@@ -185,19 +193,19 @@ func TestLoadValidation(t *testing.T) {
 		body string
 		want string
 	}{
-		{"missing project", "region: europe-west1\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "project is required"},
-		{"missing from", "project: p\nregion: r\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "from is required"},
-		{"missing region", "project: p\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "region is required"},
-		{"bad spa mode", "project: p\nregion: r\nspa:\n  mode: ftp\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed oneof"},
-		{"proxy without url", "project: p\nregion: r\nspa:\n  mode: proxy\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "spa.proxy_url is required"},
-		{"bad email adapter", "project: p\nregion: r\nemail:\n  adapter: pigeon\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed oneof"},
-		{"invalid email from", "project: p\nregion: r\nemail:\n  from: not-an-email\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed address"},
-		{"resend without key", "project: p\nregion: r\nemail:\n  adapter: resend\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n", "secrets.resend_api_key is required"},
-		{"missing cookie secret", "project: p\nregion: r\nemail:\n  from: no-reply@example.com\nsecrets:\n  resend_api_key: y\n", "secrets.cookie_secret is required"},
-		{"invalid service name", "project: p\nregion: r\nservice:\n  name: UPPER_case\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed service_name"},
-		{"max below min", "project: p\nregion: r\nservice:\n  min_instances: 3\n  max_instances: 2\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed gtefield"},
-		{"invalid client ip source", "project: p\nregion: r\nusage:\n  client_ip_source: tcp\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "failed oneof"},
-		{"missing image ref", "project: p\nregion: r\nimage:\n  ref: \"\"\nemail:\n  from: no-reply@example.com\nsecrets:\n  cookie_secret: x\n  resend_api_key: y\n", "image.ref is required"},
+		{"missing project", "region: europe-west1\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "project is required"},
+		{"missing region", "project: p\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "region is required"},
+		{"missing from", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: resend } }\nsecrets: { cookie_secret: x, resend_api_key: y }\n", "from is required"},
+		{"bad spa mode", "project: p\nregion: r\nspa: { mode: ftp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
+		{"proxy without url", "project: p\nregion: r\nspa: { mode: proxy }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "spa.proxy_url is required"},
+		{"bad email adapter", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: pigeon, from: a@b.c } }\nsecrets: { cookie_secret: x, resend_api_key: y }\n", "failed oneof"},
+		{"invalid email from", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: log, from: not-an-email } }\nsecrets: { cookie_secret: x }\n", "failed address"},
+		{"resend without key", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: resend, from: a@b.c } }\nsecrets: { cookie_secret: x }\n", "secrets.resend_api_key is required"},
+		{"missing cookie secret", "project: p\nregion: r\nnotify: { channel: log }\nsecrets: { resend_api_key: y }\n", "secrets.cookie_secret is required"},
+		{"invalid service name", "project: p\nregion: r\nservice: { name: UPPER_case }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed service_name"},
+		{"max below min", "project: p\nregion: r\nservice: { min_instances: 3, max_instances: 2 }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed gtefield"},
+		{"invalid client ip source", "project: p\nregion: r\nusage: { client_ip_source: tcp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
+		{"missing image ref", "project: p\nregion: r\nimage: { ref: \"\" }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "image.ref is required"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

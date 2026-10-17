@@ -46,6 +46,15 @@ const (
 	// EmailAdapterResend delivers through the Resend HTTP API.
 	EmailAdapterResend = "resend"
 
+	// NotifyChannelLog logs notifications instead of delivering (default).
+	NotifyChannelLog = "log"
+	// NotifyChannelEmail delivers notifications as email.
+	NotifyChannelEmail = "email"
+	// NotifyChannelTelegram delivers notifications through the Telegram Bot API.
+	NotifyChannelTelegram = "telegram"
+	// NotifyChannelWhatsApp delivers notifications through the WhatsApp Cloud API.
+	NotifyChannelWhatsApp = "whatsapp"
+
 	// UsageStrategyIP rate-limits per client IP address (the strongest anchor).
 	UsageStrategyIP = "ip"
 	// UsageStrategyCookie rate-limits per signed cookie token only.
@@ -68,14 +77,14 @@ type Config struct {
 	Server ServerConfig `mapstructure:"server"`
 	Logger LoggerConfig `mapstructure:"logger"`
 	SPA    SPAConfig    `mapstructure:"spa"`
-	Email  EmailConfig  `mapstructure:"email"`
+	Notify NotifyConfig `mapstructure:"notify"`
 	Usage  UsageConfig  `mapstructure:"usage"`
 
 	// Sites lists the per-host site configurations. When set, requests are
 	// routed by the Host header and unknown hosts are rejected; each site
-	// serves its own SPA backend, email adapter and usage budget. When empty,
-	// the top-level spa/email/usage keys serve as a single site matching any
-	// host (legacy behavior).
+	// serves its own SPA backend, notification channel and usage budget. When
+	// empty, the top-level spa/notify/usage keys serve as a single site
+	// matching any host (legacy behavior).
 	//
 	// A list (not a map) because viper flattens dotted keys on unmarshal.
 	Sites []SiteConfig `mapstructure:"sites" validate:"omitempty,dive"`
@@ -83,10 +92,10 @@ type Config struct {
 
 // SiteConfig is the per-host configuration of one tenant site.
 type SiteConfig struct {
-	Host  string          `mapstructure:"host" validate:"required,hostname"`
-	SPA   SPAConfig       `mapstructure:"spa"`
-	Email EmailConfig     `mapstructure:"email"`
-	Usage SiteUsageConfig `mapstructure:"usage"`
+	Host   string          `mapstructure:"host" validate:"required,hostname"`
+	SPA    SPAConfig       `mapstructure:"spa"`
+	Notify NotifyConfig    `mapstructure:"notify"`
+	Usage  SiteUsageConfig `mapstructure:"usage"`
 }
 
 // SiteUsageConfig overrides the global usage budget for a single site. Zero
@@ -159,12 +168,34 @@ type ProxyConfig struct {
 	FlushInterval time.Duration `mapstructure:"flush_interval"`
 }
 
-// EmailConfig selects the email sender adapter.
+// EmailConfig selects the email adapter when notify.channel = email.
 type EmailConfig struct {
-	Adapter string       `mapstructure:"adapter" validate:"oneof=log smtp resend"`
-	From    string       `mapstructure:"from" validate:"required,address"`
+	Adapter string       `mapstructure:"adapter" validate:"omitempty,oneof=log smtp resend"`
+	From    string       `mapstructure:"from" validate:"omitempty,address"`
 	SMTP    SMTPConfig   `mapstructure:"smtp"`
 	Resend  ResendConfig `mapstructure:"resend"`
+}
+
+// TelegramConfig configures the Telegram Bot API channel.
+type TelegramConfig struct {
+	BotToken string   `mapstructure:"bot_token"`
+	ChatIDs  []string `mapstructure:"chat_ids"`
+}
+
+// WhatsAppConfig configures the WhatsApp Business Cloud API channel.
+type WhatsAppConfig struct {
+	PhoneNumberID string   `mapstructure:"phone_number_id"`
+	Token         string   `mapstructure:"token"`
+	To            []string `mapstructure:"to"`
+}
+
+// NotifyConfig selects the notification channel of a site and its
+// channel-specific settings.
+type NotifyConfig struct {
+	Channel  string         `mapstructure:"channel" validate:"oneof=log email telegram whatsapp"`
+	Email    EmailConfig    `mapstructure:"email"`
+	Telegram TelegramConfig `mapstructure:"telegram"`
+	WhatsApp WhatsAppConfig `mapstructure:"whatsapp"`
 }
 
 // SMTPConfig is a net/smtp server configuration.
@@ -282,15 +313,21 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("spa.gcs.credentials_file", "")
 	v.SetDefault("spa.proxy.url", "")
 
-	v.SetDefault("email.adapter", EmailAdapterLog)
-	v.SetDefault("email.from", "goserve <no-reply@example.com>")
-	v.SetDefault("email.smtp.host", "localhost")
-	v.SetDefault("email.smtp.port", 1025)
-	v.SetDefault("email.smtp.username", "")
-	v.SetDefault("email.smtp.password", "")
-	v.SetDefault("email.smtp.insecure_skip_verify", false)
-	v.SetDefault("email.resend.api_key", "")
-	v.SetDefault("email.resend.base_url", "https://api.resend.com")
+	v.SetDefault("notify.channel", NotifyChannelLog)
+	v.SetDefault("notify.email.adapter", EmailAdapterLog)
+	v.SetDefault("notify.email.from", "goserve <no-reply@example.com>")
+	v.SetDefault("notify.email.smtp.host", "localhost")
+	v.SetDefault("notify.email.smtp.port", 1025)
+	v.SetDefault("notify.email.smtp.username", "")
+	v.SetDefault("notify.email.smtp.password", "")
+	v.SetDefault("notify.email.smtp.insecure_skip_verify", false)
+	v.SetDefault("notify.email.resend.api_key", "")
+	v.SetDefault("notify.email.resend.base_url", "https://api.resend.com")
+	v.SetDefault("notify.telegram.bot_token", "")
+	v.SetDefault("notify.telegram.chat_ids", []string{})
+	v.SetDefault("notify.whatsapp.phone_number_id", "")
+	v.SetDefault("notify.whatsapp.token", "")
+	v.SetDefault("notify.whatsapp.to", []string{})
 
 	v.SetDefault("usage.strategy", UsageStrategyIPAndCookie)
 	v.SetDefault("usage.max_sends_per_window", 5)
@@ -318,6 +355,7 @@ func (c Config) Validate() error {
 func init() {
 	registerStructValidation(validateSPAConfig, SPAConfig{})
 	registerStructValidation(validateEmailConfig, EmailConfig{})
+	registerStructValidation(validateNotifyConfig, NotifyConfig{})
 	registerStructValidation(validateUsageConfig, UsageConfig{})
 	registerStructValidation(validateSitesConfig, Config{})
 }
@@ -376,6 +414,31 @@ func validateEmailConfig(sl validator.StructLevel) {
 	case EmailAdapterResend:
 		if emailCfg.Resend.APIKey == "" {
 			sl.ReportError(emailCfg.Resend.APIKey, "Resend.APIKey", "resend.api_key", "required", "email.adapter = resend")
+		}
+	}
+}
+
+// validateNotifyConfig enforces the channel-specific requirements of notify.channel.
+func validateNotifyConfig(sl validator.StructLevel) {
+	n := sl.Current().Interface().(NotifyConfig)
+	switch n.Channel {
+	case NotifyChannelEmail:
+		if n.Email.Adapter == "" {
+			sl.ReportError(n.Email.Adapter, "Email.Adapter", "email.adapter", "required", "notify.channel = email")
+		}
+		if n.Email.From == "" {
+			sl.ReportError(n.Email.From, "Email.From", "email.from", "required", "notify.channel = email")
+		}
+	case NotifyChannelTelegram:
+		if n.Telegram.BotToken == "" {
+			sl.ReportError(n.Telegram.BotToken, "Telegram.BotToken", "telegram.bot_token", "required", "notify.channel = telegram")
+		}
+	case NotifyChannelWhatsApp:
+		if n.WhatsApp.PhoneNumberID == "" {
+			sl.ReportError(n.WhatsApp.PhoneNumberID, "WhatsApp.PhoneNumberID", "whatsapp.phone_number_id", "required", "notify.channel = whatsapp")
+		}
+		if n.WhatsApp.Token == "" {
+			sl.ReportError(n.WhatsApp.Token, "WhatsApp.Token", "whatsapp.token", "required", "notify.channel = whatsapp")
 		}
 	}
 }
@@ -453,6 +516,14 @@ func humanizeFieldError(fe validator.FieldError) error {
 		return fmt.Errorf("unknown usage.strategy %q (supported: ip, cookie, ip-and-cookie)", fe.Value())
 	case fe.Field() == "ClientIPSource":
 		return fmt.Errorf("unknown usage.client_ip_source %q (supported: remote, x_forwarded_for)", fe.Value())
+	case fe.Field() == "Channel":
+		return fmt.Errorf("unknown notify.channel %q (supported: log, email, telegram, whatsapp)", fe.Value())
+	case fe.Field() == "Telegram.BotToken":
+		return errors.New("notify.telegram.bot_token is required when notify.channel = telegram")
+	case fe.Field() == "WhatsApp.PhoneNumberID":
+		return errors.New("notify.whatsapp.phone_number_id is required when notify.channel = whatsapp")
+	case fe.Field() == "WhatsApp.Token":
+		return errors.New("notify.whatsapp.token is required when notify.channel = whatsapp")
 	case fe.Tag() == "hostname":
 		return fmt.Errorf("invalid site hostname %q (use a lowercase DNS name, e.g. dge.ferroeacciaio.it)", fe.Value())
 	case fe.Tag() == "unique":

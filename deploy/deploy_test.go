@@ -15,9 +15,12 @@ func TestRenderAppConfigInjectsSecrets(t *testing.T) {
 			{
 				"host": "dge.ferroeacciaio.it",
 				"spa":  map[string]any{"mode": "gcs", "gcs": map[string]any{"bucket": "test"}},
-				"email": map[string]any{
-					"adapter": "resend",
-					"from":    "dge <no-reply@dge.ferroeacciaio.it>",
+				"notify": map[string]any{
+					"channel": "email",
+					"email": map[string]any{
+						"adapter": "resend",
+						"from":    "dge <no-reply@dge.ferroeacciaio.it>",
+					},
 				},
 			},
 		},
@@ -38,9 +41,31 @@ func TestRenderAppConfigInjectsSecrets(t *testing.T) {
 		}
 	}
 	// Rendering must not mutate the loaded config.
-	email := cfg.Sites[0]["email"].(map[string]any)
+	notify := cfg.Sites[0]["notify"].(map[string]any)
+	email := notify["email"].(map[string]any)
 	if _, ok := email["resend"]; ok {
 		t.Errorf("input site mutated by render: %+v", email)
+	}
+}
+
+func TestRenderAppConfigTelegram(t *testing.T) {
+	cfg := config.Config{
+		Secrets: config.SecretsConfig{CookieSecret: "ck", TelegramBotToken: "bot123"},
+		Usage:   config.UsageConfig{ClientIPSource: config.ClientIPSourceXFF},
+		Sites: []map[string]any{
+			{
+				"host":   "dge.ferroeacciaio.it",
+				"spa":    map[string]any{"mode": "gcs", "gcs": map[string]any{"bucket": "test"}},
+				"notify": map[string]any{"channel": "telegram", "telegram": map[string]any{"chat_ids": []string{"-100"}}},
+			},
+		},
+	}
+	out, err := renderAppConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "bot_token: bot123") {
+		t.Errorf("rendered config missing telegram token:\n%s", out)
 	}
 }
 
