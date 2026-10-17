@@ -15,7 +15,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"log"
 	"os"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -31,12 +30,15 @@ func main() {
 	if path == "" {
 		path = os.Getenv(config.ConfigEnvVar)
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		log.Fatalf("deploy config: %v", err)
-	}
 
 	pulumi.Run(func(ctx *pulumi.Context) error {
+		// Load inside the Pulumi callback so a bad config is reported as a
+		// proper diagnostic instead of a bare "program exited with non-zero
+		// exit code: 1".
+		cfg, err := config.Load(path)
+		if err != nil {
+			return err
+		}
 		if cfg.Stack != "" && cfg.Stack != ctx.Stack() {
 			if err := ctx.Log.Warn(fmt.Sprintf("config declares stack %q but running under stack %q; deploy anyway?", cfg.Stack, ctx.Stack()), nil); err != nil {
 				return err
