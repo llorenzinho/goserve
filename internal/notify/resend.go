@@ -94,8 +94,7 @@ func (s *ResendSender) Send(ctx context.Context, msg Message) (string, error) {
 	s.logger.Info("notification sent via resend",
 		"message_id", out.ID,
 		"from", s.from,
-		"to", msg.To,
-		"subject", msg.Subject,
+		"recipients", len(msg.To),
 	)
 	return out.ID, nil
 }

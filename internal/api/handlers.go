@@ -84,14 +84,21 @@ func (h *Handlers) SendNotify(w http.ResponseWriter, r *http.Request) {
 		Text:    req.Text,
 		HTML:    req.HTML,
 	}
+	// Logs carry no personal data: recipients are reduced to a count and the
+	// subject is dropped, while provider errors are scrubbed of the identifiers
+	// they tend to echo back.
+	recipients := len(msg.To)
 	id, err := site.Sender.Send(ctx, msg)
 	if err != nil {
-		h.logger.Error("notification send failed", "error", err, "to", msg.To)
+		h.logger.Error("notification send failed",
+			"error", notify.RedactRecipients(err.Error(), msg.To),
+			"recipients", recipients,
+		)
 		writeJSONError(w, http.StatusBadGateway, "failed to send notification")
 		return
 	}
 
-	h.logger.Info("notification accepted", "message_id", id, "to", msg.To, "subject", msg.Subject)
+	h.logger.Info("notification accepted", "message_id", id, "recipients", recipients)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "id": id})
 }
 

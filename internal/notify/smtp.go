@@ -107,8 +107,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) (string, error) {
 	s.logger.Info("notification sent via smtp",
 		"message_id", id,
 		"from", s.cfg.From,
-		"to", msg.To,
-		"subject", msg.Subject,
+		"recipients", len(msg.To),
 		"server", s.cfg.SMTP.Host,
 	)
 	return id, nil

@@ -27,8 +27,7 @@ func (s *LogSender) Send(ctx context.Context, msg Message) (string, error) {
 	s.logger.Info("notification sent via log",
 		"message_id", id,
 		"from", s.from,
-		"to", msg.To,
-		"subject", msg.Subject,
+		"recipients", len(msg.To),
 		"text_length", len(msg.Text),
 		"html_length", len(msg.HTML),
 	)

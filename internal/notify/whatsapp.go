@@ -93,11 +93,14 @@ func (s *WhatsAppSender) Send(ctx context.Context, msg Message) (string, error) 
 	}
 
 	lastID := ""
-	for _, to := range recipients {
+	for i, to := range recipients {
 		id, err := s.sendOne(ctx, to, body)
 		if err != nil {
 			return "", err
 		}
+		// Recipients are identified by position: phone numbers are personal data.
+		s.logger.Info("notification sent via whatsapp",
+			"recipient", i+1, "recipients", len(recipients), "message_id", id)
 		lastID = id
 	}
 	return lastID, nil
@@ -143,6 +146,5 @@ func (s *WhatsAppSender) sendOne(ctx context.Context, to, body string) (string, 
 	}
 
 	id := out.Messages[0].ID
-	s.logger.Info("notification sent via whatsapp", "to", to, "message_id", id)
 	return id, nil
 }

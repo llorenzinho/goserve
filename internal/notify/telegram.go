@@ -74,11 +74,14 @@ func (s *TelegramSender) Send(ctx context.Context, msg Message) (string, error) 
 	}
 
 	lastID := ""
-	for _, chatID := range recipients {
+	for i, chatID := range recipients {
 		id, err := s.sendOne(ctx, chatID, text, parseMode)
 		if err != nil {
 			return "", err
 		}
+		// Recipients are identified by position: chat ids are personal data.
+		s.logger.Info("notification sent via telegram",
+			"recipient", i+1, "recipients", len(recipients), "message_id", id)
 		lastID = id
 	}
 	return lastID, nil
@@ -115,6 +118,5 @@ func (s *TelegramSender) sendOne(ctx context.Context, chatID, text, parseMode st
 	}
 
 	id := fmt.Sprintf("%d", out.Result.MessageID)
-	s.logger.Info("notification sent via telegram", "chat_id", chatID, "message_id", id)
 	return id, nil
 }
