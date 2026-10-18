@@ -87,8 +87,7 @@ func (f *GCSFetcher) Fetch(ctx context.Context, key string) (Object, error) {
 		contentType = "application/octet-stream"
 	}
 	return Object{
-		Body:         body,
-		ContentType:  contentType,
-		CacheControl: reader.Attrs.CacheControl,
+		Body:        body,
+		ContentType: contentType,
 	}, nil
 }

@@ -29,8 +29,6 @@ type Object struct {
 	Body []byte
 	// ContentType to serve (defaults to application/octet-stream when empty).
 	ContentType string
-	// CacheControl to serve (optional).
-	CacheControl string
 }
 
 // Fetcher retrieves objects from the SPA backend. Implementations must return
@@ -110,7 +108,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	obj, err := h.get(r.Context(), key)
 	switch {
 	case err == nil:
-		h.writeObject(w, obj)
+		h.writeObject(w, obj, key)
 		return
 	case !errors.Is(err, ErrNotFound):
 		h.logger.Error("spa fetch failed", "key", key, "error", err)
@@ -131,11 +129,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "index document unavailable", http.StatusBadGateway)
 		return
 	}
-	h.writeObject(w, index)
+	h.writeObject(w, index, h.indexDocument)
 }
 
 func (h *Handler) get(ctx context.Context, key string) (Object, error) {
-	if h.cacheTTL > 0 {
+	// The index document resolves every request (root and client routes alike),
+	// so it is never served from the in-memory cache: a deploy must take effect
+	// immediately, not up to cacheTTL later.
+	cacheable := h.cacheTTL > 0 && key != h.indexDocument
+
+	if cacheable {
 		h.mu.Lock()
 		entry, ok := h.cache[key]
 		if ok && time.Now().Before(entry.expires) {
@@ -150,7 +153,7 @@ func (h *Handler) get(ctx context.Context, key string) (Object, error) {
 		return Object{}, err
 	}
 
-	if h.cacheTTL > 0 {
+	if cacheable {
 		h.mu.Lock()
 		h.cache[key] = cacheEntry{obj: obj, expires: time.Now().Add(h.cacheTTL)}
 		h.mu.Unlock()
@@ -158,12 +161,25 @@ func (h *Handler) get(ctx context.Context, key string) (Object, error) {
 	return obj, nil
 }
 
-func (h *Handler) writeObject(w http.ResponseWriter, obj Object) {
-	if obj.CacheControl == "" && h.cacheTTL > 0 {
-		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(h.cacheTTL.Seconds())))
-	} else if obj.CacheControl != "" {
-		w.Header().Set("Cache-Control", obj.CacheControl)
+// cacheControlFor maps an object key to its Cache-Control directive. HTML
+// documents are revalidated on every load so a deploy is picked up immediately;
+// the content-hashed bundle under assets/ is cached immutably for a year; the
+// remaining un-hashed root files (favicon, robots.txt, ...) get a short cache.
+// The directive is authoritative: backend object metadata is never consulted, so
+// a blunt "no-store" uploaded by mistake cannot defeat it.
+func (h *Handler) cacheControlFor(key string) string {
+	switch {
+	case key == h.indexDocument || strings.HasSuffix(key, ".html") || strings.HasSuffix(key, ".htm"):
+		return "no-cache"
+	case strings.HasPrefix(key, "assets/"):
+		return "public, max-age=31536000, immutable"
+	default:
+		return "public, max-age=3600"
 	}
+}
+
+func (h *Handler) writeObject(w http.ResponseWriter, obj Object, key string) {
+	w.Header().Set("Cache-Control", h.cacheControlFor(key))
 	contentType := obj.ContentType
 	if contentType == "" {
 		contentType = "application/octet-stream"

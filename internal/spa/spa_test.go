@@ -118,6 +118,30 @@ func TestHandlerBackendErrorIs502(t *testing.T) {
 func TestHandlerCacheHitsFetcher(t *testing.T) {
 	var fetchCount int
 	f := &countingFetcher{fake: &fakeFetcher{objects: map[string]Object{
+		"assets/app.js": {Body: []byte("console.log(1);"), ContentType: "application/javascript"},
+	}}, count: &fetchCount}
+	h := NewHandler(f, "index.html", time.Minute, discardingLogger())
+
+	for i := 0; i < 3; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d status = %d", i, rec.Code)
+		}
+	}
+	if fetchCount != 1 {
+		t.Errorf("fetcher called %d times, want 1 (cached)", fetchCount)
+	}
+	if got := h.cache["assets/app.js"]; got.obj.ContentType != "application/javascript" {
+		t.Errorf("cache entry = %+v", got)
+	}
+}
+
+// TestHandlerNeverCachesIndexDocument pins that the index document is re-fetched
+// on every request even with a cache TTL, so a deploy is served immediately.
+func TestHandlerNeverCachesIndexDocument(t *testing.T) {
+	var fetchCount int
+	f := &countingFetcher{fake: &fakeFetcher{objects: map[string]Object{
 		"index.html": {Body: []byte("<html>spa</html>"), ContentType: "text/html"},
 	}}, count: &fetchCount}
 	h := NewHandler(f, "index.html", time.Minute, discardingLogger())
@@ -129,11 +153,47 @@ func TestHandlerCacheHitsFetcher(t *testing.T) {
 			t.Fatalf("attempt %d status = %d", i, rec.Code)
 		}
 	}
-	if fetchCount != 1 {
-		t.Errorf("fetcher called %d times, want 1 (cached)", fetchCount)
+	if fetchCount != 3 {
+		t.Errorf("fetcher called %d times, want 3 (index never cached)", fetchCount)
 	}
-	if got := h.cache["index.html"]; got.obj.ContentType != "text/html" {
-		t.Errorf("cache entry = %+v", got)
+}
+
+func TestHandlerCacheControlPolicy(t *testing.T) {
+	h := NewHandler(&fakeFetcher{objects: map[string]Object{
+		"index.html":        {Body: []byte("<html>spa</html>"), ContentType: "text/html"},
+		"privacy.html":      {Body: []byte("<html>privacy</html>"), ContentType: "text/html"},
+		"assets/app.js":     {Body: []byte("js"), ContentType: "application/javascript"},
+		"assets/hero.webp":  {Body: []byte("img"), ContentType: "image/webp"},
+		"assets/font.woff2": {Body: []byte("font"), ContentType: "font/woff2"},
+		"favicon.svg":       {Body: []byte("svg"), ContentType: "image/svg+xml"},
+		"robots.txt":        {Body: []byte("robots"), ContentType: "text/plain"},
+	}}, "index.html", 0, discardingLogger())
+
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"/", "no-cache"},
+		{"/index.html", "no-cache"},
+		{"/privacy.html", "no-cache"},
+		{"/dashboard/settings", "no-cache"}, // extension-less route falls back to index.html
+		{"/assets/app.js", "public, max-age=31536000, immutable"},
+		{"/assets/hero.webp", "public, max-age=31536000, immutable"},
+		{"/assets/font.woff2", "public, max-age=31536000, immutable"},
+		{"/favicon.svg", "public, max-age=3600"},
+		{"/robots.txt", "public, max-age=3600"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != tt.want {
+				t.Errorf("Cache-Control = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

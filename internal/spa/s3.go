@@ -91,9 +91,8 @@ func (f *S3Fetcher) Fetch(ctx context.Context, key string) (Object, error) {
 		contentType = "application/octet-stream"
 	}
 	return Object{
-		Body:         body,
-		ContentType:  contentType,
-		CacheControl: deref(out.CacheControl),
+		Body:        body,
+		ContentType: contentType,
 	}, nil
 }
 
