@@ -1,0 +1,38 @@
+# Development config used by `task dev` (docker compose): the SPA comes from
+# LocalStack S3 (env overrides) and /api/* is forwarded to the example-api
+# service, which validates the bearer token the gateway passes through.
+
+logger:
+  level: debug
+  format: json
+
+security:
+  hsts_max_age: 0s     # plain HTTP in dev
+
+gateway:
+  cors:
+    allow_origins: ["http://localhost:5173"]   # e.g. a Vite dev server
+  routes:
+    - prefix: /api/public
+      upstream: http://example-api:9000/v1/public
+      strip_prefix: true
+      methods: [GET]
+      rate_limit: { enabled: true, max_requests_per_window: 30, window: 1m }
+    - prefix: /api/orders
+      upstream: http://example-api:9000/v1/orders
+      strip_prefix: true
+      methods: [GET, POST]
+      auth: { required: true }
+    - prefix: /api/me
+      upstream: http://example-api:9000/v1/me
+      strip_prefix: true
+      methods: [GET]
+      auth: { required: true }
+    - prefix: /api/echo
+      upstream: http://example-api:9000/v1/echo
+      strip_prefix: true
+      methods: [GET, POST, PUT, PATCH, DELETE]
+
+usage:
+  strategy: ip
+  cookie_secure: false

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"goserve/internal/config"
 	"goserve/internal/token"
 )
@@ -33,24 +35,23 @@ func ClientIDFrom(ctx context.Context) (string, bool) {
 //
 // When cookie signing is not configured (ip-only strategy, or an empty secret)
 // no cookie is advertised and rate limiting falls back to the IP anchor.
-func ClientID(cfg config.UsageConfig, logger *slog.Logger) func(http.Handler) http.Handler {
-	useCookies := cfg.CookieSecret != "" && cfg.Strategy != config.UsageStrategyIP
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			now := time.Now()
-			id := clientIDFromCookie(r, cfg, now)
-			if id == "" && useCookies {
-				tok, err := token.Issue(cfg.CookieSecret, cfg.CookieTTL, now)
-				if err != nil {
-					logger.Warn("cookie signing unavailable; rate limiting falls back to IP", "error", err)
-				} else {
-					id = tok
-					setClientCookie(w, cfg, tok)
-				}
+func ClientID(cfg config.UsageConfig, logger *slog.Logger) gin.HandlerFunc {
+	useCookies := cfg.UsesCookies()
+	return func(c *gin.Context) {
+		r := c.Request
+		now := time.Now()
+		id := clientIDFromCookie(r, cfg, now)
+		if id == "" && useCookies {
+			tok, err := token.Issue(cfg.CookieSecret, cfg.CookieTTL, now)
+			if err != nil {
+				logger.Warn("cookie signing unavailable; rate limiting falls back to IP", "error", err)
+			} else {
+				id = tok
+				setClientCookie(c.Writer, cfg, tok)
 			}
-			r = r.WithContext(WithClientID(r.Context(), id))
-			next.ServeHTTP(w, r)
-		})
+		}
+		c.Request = r.WithContext(WithClientID(r.Context(), id))
+		c.Next()
 	}
 }
 

@@ -15,22 +15,12 @@ services:
       GOPATH: /tmp/go
       GOMODCACHE: /tmp/go/pkg/mod
       GOCACHE: /tmp/go-build-cache
-      GOSERVE_CONFIG: /app/config/config.yaml
-      GOSERVE_LOG_LEVEL: debug
+      GOSERVE_CONFIG: /app/config/dev.yaml
       GOSERVE_SPA_MODE: s3
       GOSERVE_SPA_S3_BUCKET: spa-assets
       GOSERVE_SPA_S3_REGION: us-east-1
       GOSERVE_SPA_S3_ENDPOINT: http://localstack:4566
       GOSERVE_SPA_S3_USE_PATH_STYLE: "true"
-      GOSERVE_EMAIL_ADAPTER: smtp
-      GOSERVE_EMAIL_FROM: "goserve dev <dev@example.com>"
-      GOSERVE_EMAIL_SMTP_HOST: mailpit
-      GOSERVE_EMAIL_SMTP_PORT: "1025"
-      GOSERVE_USAGE_COOKIE_SECURE: "false"
-      # Dev-only cookie signing secret (config.yaml already carries one; explicit
-      # here so the stack never depends on a committed file value).
-      GOSERVE_USAGE_COOKIE_SECRET: "dev-insecure-secret-change-me"
-      GOSERVE_USAGE_STRATEGY: ip-and-cookie
     volumes:
       - .:/app
       - gomod:/tmp/go/pkg/mod
@@ -40,14 +30,28 @@ services:
     depends_on:
       localstack:
         condition: service_healthy
+      example-api:
+        condition: service_started
 
-  # SMTP sink + Web UI (http://localhost:8025). Mailpit is the maintained
-  # successor to Mailhog and is drop-in compatible on the same ports.
-  mailpit:
-    image: axllent/mailpit:v1.22
-    ports:
-      - "1025:1025"
-      - "8025:8025"
+  # Internal service behind the gateway (cmd/example-api). Not published on
+  # the host: it is reachable only through the gateway, like in production.
+  example-api:
+    image: golang:1.27
+    command: go run ./cmd/example-api
+    working_dir: /app
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      HOME: /tmp
+      GOPATH: /tmp/go
+      GOMODCACHE: /tmp/go/pkg/mod
+      GOCACHE: /tmp/go-build-cache
+      EXAMPLE_API_ADDR: ":9000"
+      # Bearer token the example-api accepts (dev-only value).
+      EXAMPLE_API_TOKEN: dev-token
+    volumes:
+      - .:/app
+      - gomod:/tmp/go/pkg/mod
+      - gobuild:/tmp/go-build-cache
 
   # S3-compatible object storage for spa.mode = s3. On startup the init script
   # creates the bucket and uploads dev/sample-spa.

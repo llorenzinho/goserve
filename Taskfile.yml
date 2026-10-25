@@ -20,7 +20,7 @@ tasks:
       - go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
 
   dev:
-    desc: Start the full development stack (app + mailpit + localstack)
+    desc: Start the full development stack (gateway + example-api + localstack)
     cmds:
       - docker compose up --build
 
@@ -35,9 +35,14 @@ tasks:
       - docker compose logs -f
 
   run:
-    desc: Run the server locally (defaults: local SPA dir + log email adapter)
+    desc: Run the server locally (defaults: local SPA dir, no gateway routes)
     cmds:
       - go run ./cmd/server
+
+  run:example-api:
+    desc: Run the example internal API on :9000 (EXAMPLE_API_TOKEN optional)
+    cmds:
+      - go run ./cmd/example-api
 
   air:
     desc: Run with live reload locally (no docker)
@@ -54,6 +59,11 @@ tasks:
     desc: Run all tests with the race detector and coverage
     cmds:
       - go test -race -cover ./...
+
+  test:integration:
+    desc: Run the end-to-end gateway integration tests
+    cmds:
+      - go test -race -tags integration ./test/integration/...
 
   test:short:
     desc: Run all tests without race detector

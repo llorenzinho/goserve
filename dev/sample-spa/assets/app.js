@@ -1,11 +1,11 @@
-// goserve demo SPA: tiny hash router + quota widget + email form.
+// goserve demo SPA: tiny hash router + calls through the API gateway.
 (function () {
   "use strict";
 
   var routes = {
     home: { title: "Home", text: "This page is served by goserve. Change the hash to trigger client-side routing." },
     about: { title: "About", text: "The SPA is served from a pluggable backend (local dir, S3, GCS or a proxy FQDN)." },
-    contact: { title: "Contact", text: "Email sending is rate limited per client via a cookie-based usage bucket." },
+    gateway: { title: "Gateway", text: "Paths under /api/* are forwarded by the gateway to internal services." },
   };
 
   function currentPage() {
@@ -19,42 +19,43 @@
     document.getElementById("page-text").textContent = page.text;
   }
 
-  async function refreshQuota() {
+  async function show(out, res) {
+    var text = await res.text();
     try {
-      var res = await fetch("/api/v1/usage");
-      document.getElementById("quota").textContent = JSON.stringify(await res.json(), null, 2);
-    } catch (err) {
-      document.getElementById("quota").textContent = "quota unavailable: " + err.message;
-    }
+      text = JSON.stringify(JSON.parse(text), null, 2);
+    } catch (_) {}
+    out.textContent = res.status + "\n" + text;
   }
 
-  var form = document.getElementById("mail-form");
-  form.addEventListener("submit", async function (event) {
-    event.preventDefault();
-    var out = document.getElementById("result");
-    out.textContent = "sending…";
+  document.getElementById("ping").addEventListener("click", async function () {
+    var out = document.getElementById("ping-result");
     try {
-      var res = await fetch("/api/v1/email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: [form.to.value],
-          subject: form.subject.value,
-          text: form.body.value,
-        }),
-      });
-      out.textContent = res.status + " " + JSON.stringify(await res.json());
-      refreshQuota();
+      await show(out, await fetch("/api/public/ping"));
     } catch (err) {
       out.textContent = "error: " + err.message;
     }
   });
 
-  window.addEventListener("hashchange", function () {
-    render();
-    refreshQuota();
+  var form = document.getElementById("order-form");
+  form.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var out = document.getElementById("order-result");
+    var headers = { "Content-Type": "application/json" };
+    if (form.token.value) {
+      headers.Authorization = "Bearer " + form.token.value;
+    }
+    try {
+      var res = await fetch("/api/orders", {
+        method: "POST",
+        headers: headers,
+        body: JSON.stringify({ item: form.item.value, quantity: Number(form.quantity.value) }),
+      });
+      await show(out, res);
+    } catch (err) {
+      out.textContent = "error: " + err.message;
+    }
   });
 
+  window.addEventListener("hashchange", render);
   render();
-  refreshQuota();
 })();

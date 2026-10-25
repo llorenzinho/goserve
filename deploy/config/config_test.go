@@ -21,14 +21,8 @@ project: my-gcp-project
 region: europe-west1
 image:
   ref: europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:abcdef
-notify:
-  channel: email
-  email:
-    adapter: resend
-    from: "no-reply@example.com"
 secrets:
   cookie_secret: test-secret
-  resend_api_key: re_123
 `
 
 func TestLoadMinimal(t *testing.T) {
@@ -52,11 +46,8 @@ func TestLoadMinimal(t *testing.T) {
 	if cfg.SPA.Mode != SPAModeGCS {
 		t.Errorf("spa mode = %q, want gcs", cfg.SPA.Mode)
 	}
-	if cfg.Notify.Channel != NotifyChannelEmail {
-		t.Errorf("channel = %q, want email", cfg.Notify.Channel)
-	}
-	if cfg.Notify.Email.Adapter != EmailAdapterResend {
-		t.Errorf("email adapter = %q, want resend", cfg.Notify.Email.Adapter)
+	if cfg.Usage.Strategy != UsageStrategyIP {
+		t.Errorf("strategy = %q, want ip", cfg.Usage.Strategy)
 	}
 	if cfg.Usage.ClientIPSource != ClientIPSourceXFF {
 		t.Errorf("client_ip_source = %q, want x_forwarded_for", cfg.Usage.ClientIPSource)
@@ -71,10 +62,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("GOSERVE_DEPLOY_SERVICE_NAME", "acme-web")
 	t.Setenv("GOSERVE_DEPLOY_SPA_MODE", "proxy")
 	t.Setenv("GOSERVE_DEPLOY_SPA_PROXY_URL", "https://app.example.com")
-	t.Setenv("GOSERVE_DEPLOY_NOTIFY_EMAIL_ADAPTER", "log")
 	t.Setenv("GOSERVE_DEPLOY_IMAGE_REF", "europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:defabc")
 	t.Setenv("GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET", "env-secret")
-	t.Setenv("GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY", "")
 
 	cfg, err := Load(writeDeployConfig(t, minimalYAML))
 	if err != nil {
@@ -88,9 +77,6 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 	if cfg.SPA.Mode != SPAModeProxy || cfg.SPA.ProxyURL != "https://app.example.com" {
 		t.Errorf("spa = %+v", cfg.SPA)
-	}
-	if cfg.Notify.Email.Adapter != EmailAdapterLog {
-		t.Errorf("email adapter = %q, want log", cfg.Notify.Email.Adapter)
 	}
 	if cfg.Image.Ref != "europe-west1-docker.pkg.dev/my-gcp-project/goserve/goserve@sha256:defabc" {
 		t.Errorf("image ref = %q, want env override", cfg.Image.Ref)
@@ -124,18 +110,15 @@ sites:
       mode: gcs
       gcs:
         bucket: test
-    notify:
-      channel: email
-      email:
-        adapter: resend
-        from: "dge <no-reply@dge.ferroeacciaio.it>"
+    gateway:
+      routes:
+        - prefix: /api/orders
+          upstream: https://orders.internal
+          methods: [GET]
+          auth: { required: true }
     usage:
-      max_sends_per_window: 50
-secrets:
-  cookie_secret: x
-  resend_api_key: re_123
+      max_requests_per_window: 50
 `
-	// email.from at the top level is NOT required in sites mode.
 	cfg, err := Load(writeDeployConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
@@ -145,6 +128,10 @@ secrets:
 	}
 	if host, _ := cfg.Sites[0]["host"].(string); host != "dge.ferroeacciaio.it" {
 		t.Errorf("host = %q", host)
+	}
+	gw, _ := cfg.Sites[0]["gateway"].(map[string]any)
+	if routes, _ := gw["routes"].([]any); len(routes) != 1 {
+		t.Errorf("site gateway = %v, want 1 route", gw)
 	}
 }
 
@@ -156,9 +143,6 @@ image:
   ref: europe-west1-docker.pkg.dev/p/r/goserve@sha256:abc
 sites:
   - host: "Not-A-Host!"
-secrets:
-  cookie_secret: x
-  resend_api_key: y
 `
 	_, err := Load(writeDeployConfig(t, body))
 	if err == nil {
@@ -169,29 +153,29 @@ secrets:
 	}
 }
 
-func TestLoadSitesResendNeedsKey(t *testing.T) {
+func TestLoadSingleSiteGateway(t *testing.T) {
 	body := `
 project: p
 region: r
-image:
-  ref: europe-west1-docker.pkg.dev/p/r/goserve@sha256:abc
-sites:
-  - host: dge.ferroeacciaio.it
-    notify: { channel: email, email: { adapter: resend } }
-secrets:
-  cookie_secret: x
+image: { ref: r/p/i@sha256:x }
+gateway:
+  routes:
+    - prefix: /api
+      upstream: https://svc.internal
+      methods: [GET]
+      auth: { required: true }
 `
-	_, err := Load(writeDeployConfig(t, body))
-	if err == nil {
-		t.Fatal("Load() succeeded with a resend site but no api key")
+	cfg, err := Load(writeDeployConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "secrets.resend_api_key is required") {
-		t.Errorf("error = %q, want resend key message", err)
+	if routes, _ := cfg.Gateway["routes"].([]any); len(routes) != 1 {
+		t.Errorf("gateway = %v, want 1 route", cfg.Gateway)
 	}
 }
 
 func TestLoadCpuIdleAllows256Mi(t *testing.T) {
-	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\nservice: { memory: 256Mi, cpu_idle: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n"
+	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\nservice: { memory: 256Mi, cpu_idle: true }\nsecrets: { cookie_secret: x }\n"
 	cfg, err := Load(writeDeployConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
@@ -201,34 +185,44 @@ func TestLoadCpuIdleAllows256Mi(t *testing.T) {
 	}
 }
 
-func TestLoadDomains(t *testing.T) {
+func TestLoadPerSiteDomains(t *testing.T) {
 	body := `
 project: p
 region: r
 image: { ref: r/p/i@sha256:x }
-domains: { enabled: true }
 sites:
   - host: dge.devskit.net
-    notify: { channel: log }
-secrets: { cookie_secret: x }
+    domain: { enabled: true }
+  - host: other.devskit.net
+  - host: off.devskit.net
+    domain: { enabled: false }
 `
 	cfg, err := Load(writeDeployConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	if !cfg.Domains.Enabled {
-		t.Error("domains.enabled = false, want true")
+	for i, want := range []bool{true, false, false} {
+		if got := SiteDomainMapping(cfg.Sites[i]); got != want {
+			t.Errorf("site %d domain mapping = %v, want %v", i, got, want)
+		}
 	}
 }
 
-func TestLoadDomainsNeedsSites(t *testing.T) {
-	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\ndomains: { enabled: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n"
+func TestLoadRejectsGlobalDomains(t *testing.T) {
+	body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\ndomains: { enabled: true }\nsites:\n  - host: a.example.com\n"
 	_, err := Load(writeDeployConfig(t, body))
-	if err == nil {
-		t.Fatal("Load() succeeded with domains.enabled and no sites")
+	if err == nil || !strings.Contains(err.Error(), "sites[].domain.enabled") {
+		t.Fatalf("Load() error = %v, want the migration hint", err)
 	}
-	if !strings.Contains(err.Error(), "domains.enabled") {
-		t.Errorf("error = %q, want mention of domains.enabled", err)
+}
+
+func TestLoadInvalidSiteDomain(t *testing.T) {
+	for _, domain := range []string{"domain: true", "domain: { enabled: \"yes\" }"} {
+		body := "project: p\nregion: r\nimage: { ref: r/p/i@sha256:x }\nsites:\n  - host: a.example.com\n    " + domain + "\n"
+		_, err := Load(writeDeployConfig(t, body))
+		if err == nil || !strings.Contains(err.Error(), "must be a block like { enabled: true }") {
+			t.Errorf("%s: error = %v, want a site domain error", domain, err)
+		}
 	}
 }
 
@@ -238,21 +232,17 @@ func TestLoadValidation(t *testing.T) {
 		body string
 		want string
 	}{
-		{"missing project", "region: europe-west1\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "project is required"},
-		{"missing region", "project: p\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "region is required"},
-		{"missing from", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: resend } }\nsecrets: { cookie_secret: x, resend_api_key: y }\n", "from is required"},
-		{"bad spa mode", "project: p\nregion: r\nspa: { mode: ftp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
-		{"proxy without url", "project: p\nregion: r\nspa: { mode: proxy }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "spa.proxy_url is required"},
-		{"bad email adapter", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: pigeon, from: a@b.c } }\nsecrets: { cookie_secret: x, resend_api_key: y }\n", "failed oneof"},
-		{"invalid email from", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: log, from: not-an-email } }\nsecrets: { cookie_secret: x }\n", "failed address"},
-		{"resend without key", "project: p\nregion: r\nnotify: { channel: email, email: { adapter: resend, from: a@b.c } }\nsecrets: { cookie_secret: x }\n", "secrets.resend_api_key is required"},
-		{"missing cookie secret", "project: p\nregion: r\nnotify: { channel: log }\nsecrets: { resend_api_key: y }\n", "secrets.cookie_secret is required"},
-		{"invalid service name", "project: p\nregion: r\nservice: { name: UPPER_case }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed service_name"},
-		{"max below min", "project: p\nregion: r\nservice: { min_instances: 3, max_instances: 2 }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed gtefield"},
-		{"memory below 512Mi with always-on cpu", "project: p\nregion: r\nservice: { memory: 256Mi, cpu_idle: false }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "must be at least 512Mi"},
-		{"invalid client ip source", "project: p\nregion: r\nusage: { client_ip_source: tcp }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
-		{"missing image ref", "project: p\nregion: r\nimage: { ref: \"\" }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "image.ref is required"},
-		{"domains without sites", "project: p\nregion: r\ndomains: { enabled: true }\nnotify: { channel: log }\nsecrets: { cookie_secret: x }\n", "domains.enabled requires a non-empty sites list"},
+		{"missing project", "region: europe-west1\nsecrets: { cookie_secret: x }\n", "project is required"},
+		{"missing region", "project: p\nsecrets: { cookie_secret: x }\n", "region is required"},
+		{"bad spa mode", "project: p\nregion: r\nspa: { mode: ftp }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
+		{"proxy without url", "project: p\nregion: r\nspa: { mode: proxy }\nsecrets: { cookie_secret: x }\n", "spa.proxy_url is required"},
+		{"missing cookie secret", "project: p\nregion: r\nusage: { strategy: ip-and-cookie }\n", "secrets.cookie_secret is required"},
+		{"bad strategy", "project: p\nregion: r\nusage: { strategy: pigeon }\n", "failed oneof"},
+		{"invalid service name", "project: p\nregion: r\nservice: { name: UPPER_case }\nsecrets: { cookie_secret: x }\n", "failed service_name"},
+		{"max below min", "project: p\nregion: r\nservice: { min_instances: 3, max_instances: 2 }\nsecrets: { cookie_secret: x }\n", "failed gtefield"},
+		{"memory below 512Mi with always-on cpu", "project: p\nregion: r\nservice: { memory: 256Mi, cpu_idle: false }\nsecrets: { cookie_secret: x }\n", "must be at least 512Mi"},
+		{"invalid client ip source", "project: p\nregion: r\nusage: { client_ip_source: tcp }\nsecrets: { cookie_secret: x }\n", "failed oneof"},
+		{"missing image ref", "project: p\nregion: r\nimage: { ref: \"\" }\nsecrets: { cookie_secret: x }\n", "image.ref is required"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,5 +254,19 @@ func TestLoadValidation(t *testing.T) {
 				t.Errorf("error = %q, want mention of %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestCommittedConfigsLoad keeps the committed deployment configs valid.
+func TestCommittedConfigsLoad(t *testing.T) {
+	t.Setenv("GOSERVE_DEPLOY_IMAGE_REF", "r/p/i@sha256:x")
+	paths, err := filepath.Glob("../configs/*.yaml")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no committed configs found (%v)", err)
+	}
+	for _, p := range paths {
+		if _, err := Load(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

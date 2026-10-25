@@ -1,7 +1,6 @@
 package config
 
 import (
-	"net/mail"
 	"reflect"
 	"regexp"
 	"strings"
@@ -24,7 +23,6 @@ func newEngine() *validator.Validate {
 		}
 		return name
 	})
-	mustRegister(v, "address", isEmailAddress)
 	mustRegister(v, "service_name", isServiceName)
 	mustRegister(v, "hostname", isHostname)
 	return v
@@ -34,17 +32,6 @@ func mustRegister(v *validator.Validate, tag string, fn validator.Func) {
 	if err := v.RegisterValidation(tag, fn); err != nil {
 		panic(err)
 	}
-}
-
-// isEmailAddress accepts a plain address or a display-name form, mirroring the
-// application's "address" validator.
-func isEmailAddress(fl validator.FieldLevel) bool {
-	f := fl.Field()
-	if f.Kind() != reflect.String {
-		return false
-	}
-	_, err := mail.ParseAddress(f.String())
-	return err == nil
 }
 
 // serviceNameRegex mirrors the Cloud Run service-name constraint: lowercase

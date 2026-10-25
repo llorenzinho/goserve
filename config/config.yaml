@@ -1,8 +1,8 @@
 # goserve configuration.
 #
 # Every key can be overridden by an environment variable: prefix GOSERVE_,
-# nested keys joined with "_". Example: notify.email.smtp.host ->
-# GOSERVE_NOTIFY_EMAIL_SMTP_HOST.
+# nested keys joined with "_". Example: spa.s3.bucket -> GOSERVE_SPA_S3_BUCKET.
+# Lists of objects (gateway.routes, sites) can only be set in this file.
 #
 # A config file is optional; the server runs on defaults + env vars alone.
 
@@ -11,13 +11,24 @@ server:
   port: 8080
   read_timeout: 15s
   read_header_timeout: 5s
-  write_timeout: 15s
+  write_timeout: 60s   # bounds the whole response, upstream included
   idle_timeout: 60s
   shutdown_timeout: 10s
+  max_header_bytes: 65536
 
 logger:
   level: info         # debug | info | warn | error
   format: json        # json | text
+
+# Security response headers, applied to every response (gateway and SPA).
+security:
+  hsts_max_age: 8760h           # Strict-Transport-Security max-age (0 disables)
+  hsts_include_subdomains: false
+  frame_options: DENY           # DENY | SAMEORIGIN | "" (disabled)
+  content_security_policy: ""   # empty = no CSP (tailor it to the SPA assets)
+  referrer_policy: strict-origin-when-cross-origin
+  permissions_policy: "camera=(), microphone=(), geolocation=(), payment=()"
+  cross_origin_opener_policy: same-origin
 
 spa:
   # How to serve the SPA: local | s3 | gcs | proxy
@@ -45,54 +56,56 @@ spa:
     url: ""           # required when mode = proxy, e.g. https://app.example.com
     flush_interval: 0s
 
-notify:
-  # Notification channel: log | email | telegram | whatsapp
-  channel: log
+# API gateway: requests under a route prefix are forwarded to an internal
+# service; every other path is served by the SPA. In multi-site mode each
+# site has its own gateway block.
+gateway:
+  cors:
+    # Origins allowed to call the gateway from a browser. Empty disables CORS
+    # (cross-origin browser calls are blocked). "*" cannot be combined with
+    # allow_credentials.
+    allow_origins: []
+    allow_headers: [Authorization, Content-Type, X-Request-ID]
+    expose_headers: [X-Request-ID, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After]
+    allow_credentials: false
+    max_age: 12h
 
-  email:
-    # Email adapter (channel = email): log | smtp | resend
-    adapter: log
-    from: "goserve <no-reply@example.com>"
-
-    smtp:
-      host: localhost
-      port: 1025
-      username: ""
-      password: ""
-      insecure_skip_verify: false
-
-    resend:
-      api_key: ""       # required when adapter = resend
-      base_url: https://api.resend.com
-
-  telegram:
-    bot_token: ""       # required when channel = telegram
-    chat_ids: []        # default recipients when the request has no "to"
-
-  whatsapp:
-    phone_number_id: "" # required when channel = whatsapp
-    token: ""           # required when channel = whatsapp
-    to: []              # default recipients when the request has no "to"
+  routes: []
+  # Example:
+  #  - prefix: /api/orders           # matches /api/orders and /api/orders/*
+  #    upstream: https://orders.internal.example.com/v1
+  #    strip_prefix: true            # /api/orders/42 -> /v1/42
+  #    methods: [GET, POST]          # others -> 405 (OPTIONS handled by CORS)
+  #    timeout: 10s                  # wait for upstream headers (default 30s)
+  #    max_body_bytes: 1048576       # default 1 MiB -> 413
+  #    forward_cookies: false        # default: no Cookie header upstream
+  #    auth:
+  #      # 401 without "Authorization: Bearer ..." (false = public route).
+  #      # The token is always forwarded unchanged: the upstream validates it.
+  #      required: true
+  #    rate_limit:
+  #      enabled: true               # dedicated budget for this route
+  #      max_requests_per_window: 60 # defaults to usage.max_requests_per_window
+  #      window: 1m                  # defaults to usage.window
 
 usage:
-  # Rate-limiting strategy: ip | cookie | ip-and-cookie.
-  #   ip            - one budget per client IP (hardest to bypass)
+  # Identity used by rate-limited gateway routes: ip | cookie | ip-and-cookie.
+  #   ip            - one budget per client IP (hardest to bypass, default)
   #   cookie        - one budget per signed browser cookie (rotatable)
-  #   ip-and-cookie - BOTH budgets enforced; the stricter one governs (default)
-  strategy: ip-and-cookie
-  # Max requests per client per window.
-  max_sends_per_window: 5
-  window: 1h
-  # Hard cap on recipients allowed in a single email request.
-  max_recipients_per_request: 50
+  #   ip-and-cookie - BOTH budgets enforced; the stricter one governs
+  strategy: ip
+  # Default budget of a rate-limited route (per client, per route).
+  max_requests_per_window: 300
+  window: 1m
   cookie_name: gs_id
-  # HMAC secret used to sign client cookies. REQUIRED for cookie and
+  # HMAC secret used to sign client cookies. REQUIRED for the cookie and
   # ip-and-cookie strategies (the server fails fast when it is missing).
-  # This value is for local development only: override with
-  # GOSERVE_USAGE_COOKIE_SECRET in production.
-  cookie_secret: "dev-insecure-secret-change-me"
+  # Set it with GOSERVE_USAGE_COOKIE_SECRET, never in this file.
+  cookie_secret: ""
   cookie_ttl: 720h
   cookie_secure: true   # set false for plain-HTTP dev/staging
   # IPs/CIDRs allowed to set X-Forwarded-For. Empty = never trust the header.
   # Example: ["10.0.0.0/8", "203.0.113.4"]
   trusted_proxies: []
+  # remote | x_forwarded_for (behind Cloud Run: the right-most XFF hop)
+  client_ip_source: remote

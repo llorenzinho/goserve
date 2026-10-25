@@ -38,7 +38,7 @@ func (f *fakeClock) Advance(d time.Duration) {
 
 func newTestStore(t *testing.T, clock *fakeClock, limit int, window time.Duration) *MemoryStore {
 	t.Helper()
-	cfg := config.UsageConfig{MaxSendsPerWindow: limit, Window: window}
+	cfg := config.UsageConfig{MaxRequestsPerWindow: limit, Window: window}
 	store, err := NewMemoryStore(cfg, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("NewMemoryStore: %v", err)

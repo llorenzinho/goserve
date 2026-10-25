@@ -3,7 +3,7 @@
 // Configuration is layered (precedence, highest first):
 //
 //  1. Environment variables (prefix GOSERVE, nested keys joined with "_",
-//     e.g. GOSERVE_EMAIL_SMTP_HOST overrides email.smtp.host)
+//     e.g. GOSERVE_SPA_S3_BUCKET overrides spa.s3.bucket)
 //  2. The YAML config file (path via GOSERVE_CONFIG or default ./config/config.yaml)
 //  3. Built-in defaults
 //
@@ -39,21 +39,15 @@ const (
 	// SPAModeProxy reverse-proxies to another FQDN.
 	SPAModeProxy = "proxy"
 
-	// EmailAdapterLog logs messages instead of delivering (dev default).
-	EmailAdapterLog = "log"
-	// EmailAdapterSMTP delivers through a net/smtp server.
-	EmailAdapterSMTP = "smtp"
-	// EmailAdapterResend delivers through the Resend HTTP API.
-	EmailAdapterResend = "resend"
+	// DefaultRouteTimeout bounds how long the gateway waits for upstream
+	// response headers when a route does not set a timeout.
+	DefaultRouteTimeout = 30 * time.Second
+	// DefaultRouteMaxBodyBytes caps request bodies when a route does not set
+	// max_body_bytes.
+	DefaultRouteMaxBodyBytes int64 = 1 << 20 // 1 MiB
 
-	// NotifyChannelLog logs notifications instead of delivering (default).
-	NotifyChannelLog = "log"
-	// NotifyChannelEmail delivers notifications as email.
-	NotifyChannelEmail = "email"
-	// NotifyChannelTelegram delivers notifications through the Telegram Bot API.
-	NotifyChannelTelegram = "telegram"
-	// NotifyChannelWhatsApp delivers notifications through the WhatsApp Cloud API.
-	NotifyChannelWhatsApp = "whatsapp"
+	// HealthPath is the liveness probe path; gateway routes cannot shadow it.
+	HealthPath = "/healthz"
 
 	// UsageStrategyIP rate-limits per client IP address (the strongest anchor).
 	UsageStrategyIP = "ip"
@@ -74,16 +68,17 @@ const (
 
 // Config is the fully resolved application configuration.
 type Config struct {
-	Server ServerConfig `mapstructure:"server"`
-	Logger LoggerConfig `mapstructure:"logger"`
-	SPA    SPAConfig    `mapstructure:"spa"`
-	Notify NotifyConfig `mapstructure:"notify"`
-	Usage  UsageConfig  `mapstructure:"usage"`
+	Server   ServerConfig   `mapstructure:"server"`
+	Logger   LoggerConfig   `mapstructure:"logger"`
+	Security SecurityConfig `mapstructure:"security"`
+	SPA      SPAConfig      `mapstructure:"spa"`
+	Gateway  GatewayConfig  `mapstructure:"gateway"`
+	Usage    UsageConfig    `mapstructure:"usage"`
 
 	// Sites lists the per-host site configurations. When set, requests are
 	// routed by the Host header and unknown hosts are rejected; each site
-	// serves its own SPA backend, notification channel and usage budget. When
-	// empty, the top-level spa/notify/usage keys serve as a single site
+	// serves its own SPA backend, gateway routes and usage budget. When
+	// empty, the top-level spa/gateway/usage keys serve as a single site
 	// matching any host (legacy behavior).
 	//
 	// A list (not a map) because viper flattens dotted keys on unmarshal.
@@ -92,19 +87,18 @@ type Config struct {
 
 // SiteConfig is the per-host configuration of one tenant site.
 type SiteConfig struct {
-	Host   string          `mapstructure:"host" validate:"required,hostname"`
-	SPA    SPAConfig       `mapstructure:"spa"`
-	Notify NotifyConfig    `mapstructure:"notify"`
-	Usage  SiteUsageConfig `mapstructure:"usage"`
+	Host    string          `mapstructure:"host" validate:"required,hostname"`
+	SPA     SPAConfig       `mapstructure:"spa"`
+	Gateway GatewayConfig   `mapstructure:"gateway"`
+	Usage   SiteUsageConfig `mapstructure:"usage"`
 }
 
 // SiteUsageConfig overrides the global usage budget for a single site. Zero
 // values inherit the global usage configuration.
 type SiteUsageConfig struct {
-	MaxSendsPerWindow       int           `mapstructure:"max_sends_per_window" validate:"omitempty,gte=1"`
-	MaxRecipientsPerRequest int           `mapstructure:"max_recipients_per_request" validate:"omitempty,gte=1"`
-	Window                  time.Duration `mapstructure:"window" validate:"omitempty,gt=0"`
-	ClientIPSource          string        `mapstructure:"client_ip_source" validate:"omitempty,oneof=remote x_forwarded_for"`
+	MaxRequestsPerWindow int           `mapstructure:"max_requests_per_window" validate:"omitempty,gte=1"`
+	Window               time.Duration `mapstructure:"window" validate:"omitempty,gt=0"`
+	ClientIPSource       string        `mapstructure:"client_ip_source" validate:"omitempty,oneof=remote x_forwarded_for"`
 }
 
 // ServerConfig controls the HTTP listener.
@@ -116,12 +110,32 @@ type ServerConfig struct {
 	WriteTimeout      time.Duration `mapstructure:"write_timeout"`
 	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
 	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
+	// MaxHeaderBytes caps the size of request headers (0 = net/http default).
+	MaxHeaderBytes int `mapstructure:"max_header_bytes" validate:"gte=0"`
 }
 
 // LoggerConfig controls structured logging output.
 type LoggerConfig struct {
 	Level  string `mapstructure:"level"`  // debug | info | warn | error
 	Format string `mapstructure:"format"` // json | text
+}
+
+// SecurityConfig drives the security response headers applied to every
+// response (gateway and SPA alike).
+type SecurityConfig struct {
+	// HSTSMaxAge is the Strict-Transport-Security max-age (0 disables).
+	// Browsers ignore the header on plain-HTTP responses.
+	HSTSMaxAge            time.Duration `mapstructure:"hsts_max_age" validate:"gte=0"`
+	HSTSIncludeSubdomains bool          `mapstructure:"hsts_include_subdomains"`
+	// FrameOptions is the X-Frame-Options value (empty disables).
+	FrameOptions string `mapstructure:"frame_options" validate:"omitempty,oneof=DENY SAMEORIGIN"`
+	// ContentSecurityPolicy is sent verbatim when set (empty disables: an SPA
+	// usually needs a policy tailored to its own assets).
+	ContentSecurityPolicy string `mapstructure:"content_security_policy"`
+	ReferrerPolicy        string `mapstructure:"referrer_policy"`
+	PermissionsPolicy     string `mapstructure:"permissions_policy"`
+	// CrossOriginOpenerPolicy is the Cross-Origin-Opener-Policy value (empty disables).
+	CrossOriginOpenerPolicy string `mapstructure:"cross_origin_opener_policy" validate:"omitempty,oneof=same-origin same-origin-allow-popups unsafe-none"`
 }
 
 // SPAConfig selects how the single-page application is served.
@@ -168,52 +182,68 @@ type ProxyConfig struct {
 	FlushInterval time.Duration `mapstructure:"flush_interval"`
 }
 
-// EmailConfig selects the email adapter when notify.channel = email.
-type EmailConfig struct {
-	Adapter string       `mapstructure:"adapter" validate:"omitempty,oneof=log smtp resend"`
-	From    string       `mapstructure:"from" validate:"omitempty,address"`
-	SMTP    SMTPConfig   `mapstructure:"smtp"`
-	Resend  ResendConfig `mapstructure:"resend"`
+// GatewayConfig lists the API routes a site forwards to internal services and
+// the CORS policy applied to them.
+type GatewayConfig struct {
+	CORS   CORSConfig    `mapstructure:"cors"`
+	Routes []RouteConfig `mapstructure:"routes" validate:"omitempty,dive"`
 }
 
-// TelegramConfig configures the Telegram Bot API channel.
-type TelegramConfig struct {
-	BotToken string   `mapstructure:"bot_token"`
-	ChatIDs  []string `mapstructure:"chat_ids"`
+// CORSConfig is the cross-origin policy of a site's gateway routes. An empty
+// allow_origins list disables CORS: cross-origin browser requests are then
+// answered without Access-Control-* headers and blocked by the browser.
+type CORSConfig struct {
+	AllowOrigins     []string      `mapstructure:"allow_origins" validate:"omitempty,dive,cors_origin"`
+	AllowHeaders     []string      `mapstructure:"allow_headers" validate:"omitempty,dive,header_name"`
+	ExposeHeaders    []string      `mapstructure:"expose_headers" validate:"omitempty,dive,header_name"`
+	AllowCredentials bool          `mapstructure:"allow_credentials"`
+	MaxAge           time.Duration `mapstructure:"max_age" validate:"gte=0"`
 }
 
-// WhatsAppConfig configures the WhatsApp Business Cloud API channel.
-type WhatsAppConfig struct {
-	PhoneNumberID string   `mapstructure:"phone_number_id"`
-	Token         string   `mapstructure:"token"`
-	To            []string `mapstructure:"to"`
+// RouteConfig forwards every request under Prefix to Upstream.
+type RouteConfig struct {
+	// Prefix matches the path itself and everything below it ("/api/orders"
+	// matches "/api/orders" and "/api/orders/42", not "/api/ordersx").
+	Prefix string `mapstructure:"prefix" validate:"required,route_prefix"`
+	// Upstream is the absolute http(s) URL of the internal service; its path,
+	// if any, is prepended to the forwarded path.
+	Upstream string `mapstructure:"upstream" validate:"required,http_url"`
+	// StripPrefix removes Prefix from the forwarded path.
+	StripPrefix bool `mapstructure:"strip_prefix"`
+	// Methods lists the allowed HTTP methods (uppercase); anything else is
+	// answered 405. OPTIONS preflights are handled by the CORS policy.
+	Methods []string `mapstructure:"methods" validate:"required,min=1,dive,oneof=GET HEAD POST PUT PATCH DELETE"`
+	// Timeout bounds the wait for upstream response headers (0 = default).
+	Timeout time.Duration `mapstructure:"timeout" validate:"gte=0"`
+	// MaxBodyBytes caps the request body (0 = default).
+	MaxBodyBytes int64 `mapstructure:"max_body_bytes" validate:"gte=0"`
+	// ForwardCookies forwards the client's Cookie header upstream (the
+	// gateway's own identity cookie is always removed).
+	ForwardCookies bool                 `mapstructure:"forward_cookies"`
+	Auth           RouteAuthConfig      `mapstructure:"auth"`
+	RateLimit      RouteRateLimitConfig `mapstructure:"rate_limit"`
 }
 
-// NotifyConfig selects the notification channel of a site and its
-// channel-specific settings.
-type NotifyConfig struct {
-	Channel  string         `mapstructure:"channel" validate:"oneof=log email telegram whatsapp"`
-	Email    EmailConfig    `mapstructure:"email"`
-	Telegram TelegramConfig `mapstructure:"telegram"`
-	WhatsApp WhatsAppConfig `mapstructure:"whatsapp"`
+// RouteAuthConfig controls how a route treats client credentials. The
+// client's Authorization header is always forwarded unchanged: the gateway
+// never substitutes or holds credentials of its own, so the upstream always
+// sees, and must validate, the caller's token.
+type RouteAuthConfig struct {
+	// Required rejects requests without an "Authorization: Bearer <token>"
+	// header with 401. The token is not verified: the upstream does that.
+	// When false the route is public.
+	Required bool `mapstructure:"required"`
 }
 
-// SMTPConfig is a net/smtp server configuration.
-type SMTPConfig struct {
-	Host               string `mapstructure:"host"`
-	Port               int    `mapstructure:"port"`
-	Username           string `mapstructure:"username"`
-	Password           string `mapstructure:"password"`
-	InsecureSkipVerify bool   `mapstructure:"insecure_skip_verify"`
+// RouteRateLimitConfig enables a dedicated rate-limit budget for a route.
+// Zero values inherit the site's usage configuration.
+type RouteRateLimitConfig struct {
+	Enabled              bool          `mapstructure:"enabled"`
+	MaxRequestsPerWindow int           `mapstructure:"max_requests_per_window" validate:"omitempty,gte=1"`
+	Window               time.Duration `mapstructure:"window" validate:"omitempty,gt=0"`
 }
 
-// ResendConfig points at the Resend HTTP API.
-type ResendConfig struct {
-	APIKey  string `mapstructure:"api_key"`
-	BaseURL string `mapstructure:"base_url"`
-}
-
-// UsageConfig drives per-client rate limiting and usage tracking.
+// UsageConfig drives per-client rate limiting of gateway routes.
 //
 // Strategy selects the client identity used to enforce limits:
 //
@@ -225,16 +255,20 @@ type ResendConfig struct {
 // cannot bypass an ip or ip-and-cookie strategy because the IP is always
 // charged.
 type UsageConfig struct {
-	Strategy                string        `mapstructure:"strategy" validate:"oneof=ip cookie ip-and-cookie"`
-	MaxSendsPerWindow       int           `mapstructure:"max_sends_per_window" validate:"gte=1"`
-	MaxRecipientsPerRequest int           `mapstructure:"max_recipients_per_request" validate:"gte=1"`
-	Window                  time.Duration `mapstructure:"window" validate:"gt=0"`
-	CookieName              string        `mapstructure:"cookie_name" validate:"required"`
-	CookieSecret            string        `mapstructure:"cookie_secret"`
-	CookieTTL               time.Duration `mapstructure:"cookie_ttl"`
-	CookieSecure            bool          `mapstructure:"cookie_secure"`
-	TrustedProxies          []string      `mapstructure:"trusted_proxies" validate:"omitempty,dive,ip_prefix"`
-	ClientIPSource          string        `mapstructure:"client_ip_source" validate:"oneof=remote x_forwarded_for"`
+	Strategy             string        `mapstructure:"strategy" validate:"oneof=ip cookie ip-and-cookie"`
+	MaxRequestsPerWindow int           `mapstructure:"max_requests_per_window" validate:"gte=1"`
+	Window               time.Duration `mapstructure:"window" validate:"gt=0"`
+	CookieName           string        `mapstructure:"cookie_name" validate:"required"`
+	CookieSecret         string        `mapstructure:"cookie_secret"`
+	CookieTTL            time.Duration `mapstructure:"cookie_ttl"`
+	CookieSecure         bool          `mapstructure:"cookie_secure"`
+	TrustedProxies       []string      `mapstructure:"trusted_proxies" validate:"omitempty,dive,ip_prefix"`
+	ClientIPSource       string        `mapstructure:"client_ip_source" validate:"oneof=remote x_forwarded_for"`
+}
+
+// UsesCookies reports whether the strategy identifies clients by signed cookie.
+func (u UsageConfig) UsesCookies() bool {
+	return u.Strategy != UsageStrategyIP && u.CookieSecret != ""
 }
 
 // Load resolves the configuration from the environment, config file and defaults.
@@ -290,14 +324,23 @@ func setDefaults(v *viper.Viper) {
 		"port":                8080,
 		"read_timeout":        "15s",
 		"read_header_timeout": "5s",
-		"write_timeout":       "15s",
+		"write_timeout":       "60s",
 		"idle_timeout":        "60s",
 		"shutdown_timeout":    "10s",
+		"max_header_bytes":    1 << 16,
 	}
 	v.SetDefault("server", server)
 
 	v.SetDefault("logger.level", "info")
 	v.SetDefault("logger.format", "json")
+
+	v.SetDefault("security.hsts_max_age", "8760h")
+	v.SetDefault("security.hsts_include_subdomains", false)
+	v.SetDefault("security.frame_options", "DENY")
+	v.SetDefault("security.content_security_policy", "")
+	v.SetDefault("security.referrer_policy", "strict-origin-when-cross-origin")
+	v.SetDefault("security.permissions_policy", "camera=(), microphone=(), geolocation=(), payment=()")
+	v.SetDefault("security.cross_origin_opener_policy", "same-origin")
 
 	v.SetDefault("spa.mode", SPAModeLocal)
 	v.SetDefault("spa.index_document", "index.html")
@@ -313,26 +356,16 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("spa.gcs.credentials_file", "")
 	v.SetDefault("spa.proxy.url", "")
 
-	v.SetDefault("notify.channel", NotifyChannelLog)
-	v.SetDefault("notify.email.adapter", EmailAdapterLog)
-	v.SetDefault("notify.email.from", "goserve <no-reply@example.com>")
-	v.SetDefault("notify.email.smtp.host", "localhost")
-	v.SetDefault("notify.email.smtp.port", 1025)
-	v.SetDefault("notify.email.smtp.username", "")
-	v.SetDefault("notify.email.smtp.password", "")
-	v.SetDefault("notify.email.smtp.insecure_skip_verify", false)
-	v.SetDefault("notify.email.resend.api_key", "")
-	v.SetDefault("notify.email.resend.base_url", "https://api.resend.com")
-	v.SetDefault("notify.telegram.bot_token", "")
-	v.SetDefault("notify.telegram.chat_ids", []string{})
-	v.SetDefault("notify.whatsapp.phone_number_id", "")
-	v.SetDefault("notify.whatsapp.token", "")
-	v.SetDefault("notify.whatsapp.to", []string{})
+	v.SetDefault("gateway.cors.allow_origins", []string{})
+	v.SetDefault("gateway.cors.allow_headers", []string{"Authorization", "Content-Type", "X-Request-ID"})
+	v.SetDefault("gateway.cors.expose_headers", []string{"X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"})
+	v.SetDefault("gateway.cors.allow_credentials", false)
+	v.SetDefault("gateway.cors.max_age", "12h")
+	v.SetDefault("gateway.routes", []map[string]any{})
 
-	v.SetDefault("usage.strategy", UsageStrategyIPAndCookie)
-	v.SetDefault("usage.max_sends_per_window", 5)
-	v.SetDefault("usage.max_recipients_per_request", 10)
-	v.SetDefault("usage.window", "1h")
+	v.SetDefault("usage.strategy", UsageStrategyIP)
+	v.SetDefault("usage.max_requests_per_window", 300)
+	v.SetDefault("usage.window", "1m")
 	v.SetDefault("usage.cookie_name", "gs_id")
 	v.SetDefault("usage.cookie_secret", "")
 	v.SetDefault("usage.cookie_ttl", "720h")
@@ -343,8 +376,8 @@ func setDefaults(v *viper.Viper) {
 
 // Validate returns an error when the resolved configuration cannot run. Rules
 // are declared as validator tags on the config structs; cross-field rules
-// (which backend fields a given spa.mode / email.adapter requires) live in the
-// struct-level validators registered in init.
+// (which backend fields a given spa.mode requires, how gateway routes relate
+// to each other) live in the struct-level validators registered in init.
 func (c Config) Validate() error {
 	if err := validate.Engine.Struct(c); err != nil {
 		return humanizeValidationErrors(err)
@@ -354,8 +387,7 @@ func (c Config) Validate() error {
 
 func init() {
 	registerStructValidation(validateSPAConfig, SPAConfig{})
-	registerStructValidation(validateEmailConfig, EmailConfig{})
-	registerStructValidation(validateNotifyConfig, NotifyConfig{})
+	registerStructValidation(validateGatewayConfig, GatewayConfig{})
 	registerStructValidation(validateUsageConfig, UsageConfig{})
 	registerStructValidation(validateSitesConfig, Config{})
 }
@@ -400,45 +432,35 @@ func validateSPAConfig(sl validator.StructLevel) {
 	}
 }
 
-// validateEmailConfig enforces the adapter-specific requirements of email.adapter.
-func validateEmailConfig(sl validator.StructLevel) {
-	emailCfg := sl.Current().Interface().(EmailConfig)
-	switch emailCfg.Adapter {
-	case EmailAdapterSMTP:
-		if emailCfg.SMTP.Host == "" {
-			sl.ReportError(emailCfg.SMTP.Host, "SMTP.Host", "smtp.host", "required", "email.adapter = smtp")
+// validateGatewayConfig enforces the rules that span routes: prefixes are
+// unique, never nested (the router cannot register a catch-all below another
+// one) and never shadow the health probe; a wildcard CORS origin cannot be
+// combined with credentials or with explicit origins.
+func validateGatewayConfig(sl validator.StructLevel) {
+	g := sl.Current().Interface().(GatewayConfig)
+	for i, r := range g.Routes {
+		if r.Prefix == HealthPath || strings.HasPrefix(HealthPath, r.Prefix+"/") {
+			sl.ReportError(r.Prefix, "prefix", fmt.Sprintf("Routes[%d].Prefix", i), "reserved_prefix", r.Prefix)
 		}
-		if emailCfg.SMTP.Port < 1 || emailCfg.SMTP.Port > 65535 {
-			sl.ReportError(emailCfg.SMTP.Port, "SMTP.Port", "smtp.port", "range", "1-65535")
-		}
-	case EmailAdapterResend:
-		if emailCfg.Resend.APIKey == "" {
-			sl.ReportError(emailCfg.Resend.APIKey, "Resend.APIKey", "resend.api_key", "required", "email.adapter = resend")
+		for j := range i {
+			other := g.Routes[j].Prefix
+			switch {
+			case other == r.Prefix:
+				sl.ReportError(r.Prefix, "prefix", fmt.Sprintf("Routes[%d].Prefix", i), "unique_prefix", r.Prefix)
+			case strings.HasPrefix(r.Prefix, other+"/") || strings.HasPrefix(other, r.Prefix+"/"):
+				sl.ReportError(r.Prefix, "prefix", fmt.Sprintf("Routes[%d].Prefix", i), "nested_prefix", other)
+			}
 		}
 	}
-}
-
-// validateNotifyConfig enforces the channel-specific requirements of notify.channel.
-func validateNotifyConfig(sl validator.StructLevel) {
-	n := sl.Current().Interface().(NotifyConfig)
-	switch n.Channel {
-	case NotifyChannelEmail:
-		if n.Email.Adapter == "" {
-			sl.ReportError(n.Email.Adapter, "Email.Adapter", "email.adapter", "required", "notify.channel = email")
+	for _, o := range g.CORS.AllowOrigins {
+		if o != "*" {
+			continue
 		}
-		if n.Email.From == "" {
-			sl.ReportError(n.Email.From, "Email.From", "email.from", "required", "notify.channel = email")
+		if g.CORS.AllowCredentials {
+			sl.ReportError(o, "allow_origins", "CORS.AllowOrigins", "cors_wildcard_credentials", "")
 		}
-	case NotifyChannelTelegram:
-		if n.Telegram.BotToken == "" {
-			sl.ReportError(n.Telegram.BotToken, "Telegram.BotToken", "telegram.bot_token", "required", "notify.channel = telegram")
-		}
-	case NotifyChannelWhatsApp:
-		if n.WhatsApp.PhoneNumberID == "" {
-			sl.ReportError(n.WhatsApp.PhoneNumberID, "WhatsApp.PhoneNumberID", "whatsapp.phone_number_id", "required", "notify.channel = whatsapp")
-		}
-		if n.WhatsApp.Token == "" {
-			sl.ReportError(n.WhatsApp.Token, "WhatsApp.Token", "whatsapp.token", "required", "notify.channel = whatsapp")
+		if len(g.CORS.AllowOrigins) > 1 {
+			sl.ReportError(o, "allow_origins", "CORS.AllowOrigins", "cors_wildcard_mixed", "")
 		}
 	}
 }
@@ -467,18 +489,15 @@ func humanizeValidationErrors(err error) error {
 }
 
 func humanizeFieldError(fe validator.FieldError) error {
+	if strings.Contains(fe.StructNamespace(), ".Gateway.") {
+		return humanizeGatewayError(fe)
+	}
+	if strings.Contains(fe.StructNamespace(), ".Security.") {
+		return fmt.Errorf("invalid security.%s %q", strings.ToLower(fe.Field()), fe.Value())
+	}
 	switch {
-	case fe.Field() == "Adapter":
-		return fmt.Errorf("unknown email.adapter %q (supported: log, smtp, resend)", fe.Value())
 	case fe.Field() == "Mode":
 		return fmt.Errorf("unknown spa.mode %q (supported: local, s3, gcs, proxy)", fe.Value())
-	case fe.Field() == "From":
-		switch fe.Tag() {
-		case "required":
-			return errors.New("email.from is required")
-		default:
-			return errors.New("email.from is not a valid address")
-		}
 	case fe.Field() == "Port":
 		return fmt.Errorf("server.port must be in 1..65535, got %v", fe.Value())
 	case fe.Field() == "Local.Dir":
@@ -488,24 +507,11 @@ func humanizeFieldError(fe validator.FieldError) error {
 	case fe.Field() == "GCS.Bucket":
 		return errors.New("spa.gcs.bucket is required when spa.mode = gcs")
 	case fe.Field() == "Proxy.URL":
-		switch fe.Tag() {
-		case "required":
-			return errors.New("spa.proxy.url is required when spa.mode = proxy")
-		default:
-			return fmt.Errorf("spa.proxy.url must be a valid absolute URL, got %q", fe.Value())
-		}
+		return errors.New("spa.proxy.url is required when spa.mode = proxy")
 	case fe.Field() == "URL" && fe.Tag() == "url":
 		return fmt.Errorf("spa.proxy.url must be a valid absolute URL, got %q", fe.Value())
-	case fe.Field() == "SMTP.Host":
-		return errors.New("email.smtp.host is required when email.adapter = smtp")
-	case fe.Field() == "SMTP.Port":
-		return fmt.Errorf("email.smtp.port must be in 1..65535, got %v", fe.Value())
-	case fe.Field() == "Resend.APIKey":
-		return errors.New("email.resend.api_key is required when email.adapter = resend")
-	case fe.Field() == "MaxSendsPerWindow":
-		return fmt.Errorf("usage.max_sends_per_window must be positive, got %v", fe.Value())
-	case fe.Field() == "MaxRecipientsPerRequest":
-		return fmt.Errorf("usage.max_recipients_per_request must be positive, got %v", fe.Value())
+	case fe.Field() == "MaxRequestsPerWindow":
+		return fmt.Errorf("usage.max_requests_per_window must be positive, got %v", fe.Value())
 	case fe.Field() == "Window":
 		return fmt.Errorf("usage.window must be positive, got %v", fe.Value())
 	case fe.Field() == "CookieName":
@@ -516,14 +522,6 @@ func humanizeFieldError(fe validator.FieldError) error {
 		return fmt.Errorf("unknown usage.strategy %q (supported: ip, cookie, ip-and-cookie)", fe.Value())
 	case fe.Field() == "ClientIPSource":
 		return fmt.Errorf("unknown usage.client_ip_source %q (supported: remote, x_forwarded_for)", fe.Value())
-	case fe.Field() == "Channel":
-		return fmt.Errorf("unknown notify.channel %q (supported: log, email, telegram, whatsapp)", fe.Value())
-	case fe.Field() == "Telegram.BotToken":
-		return errors.New("notify.telegram.bot_token is required when notify.channel = telegram")
-	case fe.Field() == "WhatsApp.PhoneNumberID":
-		return errors.New("notify.whatsapp.phone_number_id is required when notify.channel = whatsapp")
-	case fe.Field() == "WhatsApp.Token":
-		return errors.New("notify.whatsapp.token is required when notify.channel = whatsapp")
 	case fe.Tag() == "hostname":
 		return fmt.Errorf("invalid site hostname %q (use a lowercase DNS name, e.g. dge.ferroeacciaio.it)", fe.Value())
 	case fe.Tag() == "unique":
@@ -533,6 +531,58 @@ func humanizeFieldError(fe validator.FieldError) error {
 	default:
 		return errors.New(fe.Error())
 	}
+}
+
+// humanizeGatewayError describes a failed gateway rule, naming the offending
+// route by its position (gateway.routes[i]) so the operator can find it.
+func humanizeGatewayError(fe validator.FieldError) error {
+	at := gatewayLocation(fe.StructNamespace())
+	switch fe.Tag() {
+	case "route_prefix":
+		return fmt.Errorf("%s: prefix %q must start with \"/\", have no trailing \"/\" and contain only letters, digits and - . _ ~ segments", at, fe.Value())
+	case "reserved_prefix":
+		return fmt.Errorf("%s: prefix %q shadows the reserved %s path", at, fe.Value(), HealthPath)
+	case "unique_prefix":
+		return fmt.Errorf("%s: duplicate route prefix %q", at, fe.Value())
+	case "nested_prefix":
+		return fmt.Errorf("%s: route prefix %q is nested with %q (prefixes must not contain each other)", at, fe.Value(), fe.Param())
+	case "http_url":
+		return fmt.Errorf("%s: upstream must be an absolute http(s) URL, got %q", at, fe.Value())
+	case "cors_origin":
+		return fmt.Errorf("%s: invalid CORS origin %q (use \"*\" or scheme://host[:port])", at, fe.Value())
+	case "cors_wildcard_credentials":
+		return fmt.Errorf("%s: allow_origins \"*\" cannot be combined with allow_credentials", at)
+	case "cors_wildcard_mixed":
+		return fmt.Errorf("%s: allow_origins \"*\" cannot be combined with explicit origins", at)
+	case "header_name":
+		return fmt.Errorf("%s: invalid header name %q", at, fe.Value())
+	}
+	switch fe.Field() {
+	case "Methods":
+		return fmt.Errorf("%s: methods is required", at)
+	case "Prefix", "Upstream":
+		return fmt.Errorf("%s: %s is required", at, strings.ToLower(fe.Field()))
+	}
+	if strings.Contains(fe.StructNamespace(), ".Methods[") {
+		return fmt.Errorf("%s: unsupported method %q (supported: GET, HEAD, POST, PUT, PATCH, DELETE)", at, fe.Value())
+	}
+	return fmt.Errorf("%s: %s", at, fe.Error())
+}
+
+// gatewayLocation turns a validator namespace such as
+// "Config.Sites[0].Gateway.Routes[2].Auth.Forward" into a config path such as
+// "sites[0].gateway.routes[2]".
+func gatewayLocation(ns string) string {
+	_, rest, _ := strings.Cut(ns, ".")
+	parts := strings.Split(rest, ".")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, strings.ToLower(p))
+		if strings.HasPrefix(p, "Routes[") || p == "CORS" {
+			break
+		}
+	}
+	return strings.Join(out, ".")
 }
 
 // DefaultConfigPath returns the conventional config file location.

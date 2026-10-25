@@ -31,21 +31,8 @@ const (
 	// SPAModeLocal expects static files baked into the image.
 	SPAModeLocal = "local"
 
-	// EmailAdapterResend delivers via the Resend HTTP API.
-	EmailAdapterResend = "resend"
-	// EmailAdapterSMTP delivers via net/smtp.
-	EmailAdapterSMTP = "smtp"
-	// EmailAdapterLog logs messages (development only).
-	EmailAdapterLog = "log"
-
-	// NotifyChannelLog logs notifications (default).
-	NotifyChannelLog = "log"
-	// NotifyChannelEmail delivers notifications as email.
-	NotifyChannelEmail = "email"
-	// NotifyChannelTelegram delivers notifications via Telegram.
-	NotifyChannelTelegram = "telegram"
-	// NotifyChannelWhatsApp delivers notifications via WhatsApp.
-	NotifyChannelWhatsApp = "whatsapp"
+	// UsageStrategyIP rate-limits per client IP (no cookie secret needed).
+	UsageStrategyIP = "ip"
 
 	// ClientIPSourceRemote trusts only the TCP peer (secure default).
 	ClientIPSourceRemote = "remote"
@@ -62,16 +49,19 @@ type Config struct {
 	Region  string        `mapstructure:"region" validate:"required"`
 	Image   ImageConfig   `mapstructure:"image"`
 	Service ServiceConfig `mapstructure:"service"`
-	Domains DomainsConfig `mapstructure:"domains"`
 	SPA     SPAConfig     `mapstructure:"spa"`
-	Notify  NotifyConfig  `mapstructure:"notify"`
 	Usage   UsageConfig   `mapstructure:"usage"`
 	Secrets SecretsConfig `mapstructure:"secrets"`
+
+	// Gateway is the single-site gateway block (cors + routes), rendered
+	// verbatim into the app config. Ignored in multi-site mode, where each
+	// site carries its own gateway block.
+	Gateway map[string]any `mapstructure:"gateway"`
 
 	// Sites lists the per-host site configurations (raw, rendered verbatim
 	// into the app config). When set, the rendered app config is mounted into
 	// the container and requests are routed by hostname; the top-level
-	// spa/email keys are ignored. A list (not a map) because viper flattens
+	// spa/gateway keys are ignored. A list (not a map) because viper flattens
 	// dotted keys on unmarshal.
 	Sites []map[string]any `mapstructure:"sites"`
 }
@@ -100,14 +90,23 @@ type ServiceConfig struct {
 	Env     map[string]string `mapstructure:"env"`
 }
 
-// DomainsConfig controls the Cloud Run domain mappings created for the site
-// hostnames (multi-site mode only).
-type DomainsConfig struct {
-	// Enabled creates one Cloud Run domain mapping per site host, so the
-	// service answers on each hostname over HTTPS with a Google-managed
-	// certificate. Cloud DNS is not managed by this stack: the required
-	// records are exported as the `dns_records` output and applied by hand.
-	Enabled bool `mapstructure:"enabled"`
+// SiteDomainKey is the deploy-only key of a site entry that controls its Cloud
+// Run domain mapping:
+//
+//	sites:
+//	  - host: shop.example.com
+//	    domain:
+//	      enabled: true   # create a domain mapping (Google-managed TLS) for host
+//
+// It is stripped from the rendered app config.
+const SiteDomainKey = "domain"
+
+// SiteDomainMapping reports whether a raw site entry asks for a Cloud Run
+// domain mapping of its host.
+func SiteDomainMapping(site map[string]any) bool {
+	domain, _ := site[SiteDomainKey].(map[string]any)
+	enabled, _ := domain["enabled"].(bool)
+	return enabled
 }
 
 // SPAConfig selects the SPA backend of the deployed service.
@@ -120,31 +119,18 @@ type SPAConfig struct {
 	ProxyURL string `mapstructure:"proxy_url" validate:"omitempty,url"`
 }
 
-// EmailConfig selects the email adapter when notify.channel = email
-// (single-site mode only).
-type EmailConfig struct {
-	Adapter string `mapstructure:"adapter" validate:"omitempty,oneof=resend smtp log"`
-	From    string `mapstructure:"from" validate:"omitempty,address"`
-}
-
-// NotifyConfig selects the notification channel of the single-site deployment.
-type NotifyConfig struct {
-	Channel string      `mapstructure:"channel" validate:"omitempty,oneof=log email"`
-	Email   EmailConfig `mapstructure:"email"`
-}
-
 // UsageConfig tunes rate limiting inside the deployed service.
 type UsageConfig struct {
+	Strategy       string `mapstructure:"strategy" validate:"oneof=ip cookie ip-and-cookie"`
 	ClientIPSource string `mapstructure:"client_ip_source" validate:"oneof=remote x_forwarded_for"`
 }
 
 // SecretsConfig holds values pushed into Secret Manager. Leave them empty in
-// committed files and supply them via GOSERVE_DEPLOY_SECRETS_* env vars.
+// committed files and supply them via environment variables.
 type SecretsConfig struct {
-	CookieSecret     string `mapstructure:"cookie_secret"`
-	ResendAPIKey     string `mapstructure:"resend_api_key"`
-	TelegramBotToken string `mapstructure:"telegram_bot_token"`
-	WhatsAppToken    string `mapstructure:"whatsapp_token"`
+	// CookieSecret signs rate-limit cookies (GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET).
+	// Required only when usage.strategy uses cookies.
+	CookieSecret string `mapstructure:"cookie_secret"`
 }
 
 // Load reads the deployment config from path with viper (GOSERVE_DEPLOY_* env
@@ -169,6 +155,11 @@ func Load(path string) (Config, error) {
 	if err := v.ReadInConfig(); err != nil {
 		return Config{}, fmt.Errorf("read deploy config: %w", err)
 	}
+	// The global domains block moved to sites[].domain; viper would silently
+	// drop it, leaving the mappings unmanaged.
+	if v.IsSet("domains") {
+		return Config{}, errors.New("invalid deploy config: domains is no longer supported; set domain.enabled on each site (sites[].domain.enabled)")
+	}
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
@@ -190,19 +181,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("service.cpu_idle", true)
 	v.SetDefault("service.public", true)
 	v.SetDefault("service.env", map[string]string{})
-	v.SetDefault("domains.enabled", false)
 	v.SetDefault("spa.mode", SPAModeGCS)
 	v.SetDefault("spa.bucket", "")
 	v.SetDefault("spa.seed_dir", "../dev/sample-spa")
 	v.SetDefault("spa.proxy_url", "")
-	v.SetDefault("notify.channel", NotifyChannelEmail)
-	v.SetDefault("notify.email.adapter", EmailAdapterResend)
-	v.SetDefault("notify.email.from", "")
+	v.SetDefault("usage.strategy", UsageStrategyIP)
 	v.SetDefault("usage.client_ip_source", ClientIPSourceXFF)
 	v.SetDefault("secrets.cookie_secret", "")
-	v.SetDefault("secrets.resend_api_key", "")
-	v.SetDefault("secrets.telegram_bot_token", "")
-	v.SetDefault("secrets.whatsapp_token", "")
 }
 
 func init() {
@@ -210,15 +195,12 @@ func init() {
 }
 
 // validateConfigStruct enforces the cross-field rules mirrored from the app:
-// in single-site mode the email sender needs a from address, in multi-site
-// mode each site needs a valid, unique hostname and the secret required by
-// its notification channel. The cookie secret is always required so the
-// deployed service starts under the default ip-and-cookie strategy.
+// in multi-site mode each site needs a valid, unique hostname; cookie
+// strategies need the cookie secret.
 func validateConfigStruct(sl validator.StructLevel) {
 	c := sl.Current().Interface().(Config)
 
 	seen := make(map[string]struct{}, len(c.Sites))
-	needsResendKey, needsTelegramToken, needsWhatsAppToken := false, false, false
 	for i, site := range c.Sites {
 		host, _ := site["host"].(string)
 		if err := engine.Var(host, "hostname"); err != nil {
@@ -230,54 +212,22 @@ func validateConfigStruct(sl validator.StructLevel) {
 			}
 			seen[host] = struct{}{}
 		}
-		if notify, ok := site["notify"].(map[string]any); ok {
-			channel, _ := notify["channel"].(string)
-			switch channel {
-			case NotifyChannelEmail:
-				if email, ok := notify["email"].(map[string]any); ok {
-					if adapter, _ := email["adapter"].(string); adapter == EmailAdapterResend {
-						needsResendKey = true
-					}
-				}
-			case NotifyChannelTelegram:
-				needsTelegramToken = true
-			case NotifyChannelWhatsApp:
-				needsWhatsAppToken = true
+		if raw, ok := site[SiteDomainKey]; ok {
+			domain, isMap := raw.(map[string]any)
+			_, isBool := domain["enabled"].(bool)
+			if !isMap || (domain["enabled"] != nil && !isBool) {
+				sl.ReportError(raw, fmt.Sprintf("Sites[%d].Domain", i), "sites.domain", "site_domain", host)
 			}
 		}
-	}
-	if needsResendKey && c.Secrets.ResendAPIKey == "" {
-		sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "a site uses the resend adapter")
-	}
-	if needsTelegramToken && c.Secrets.TelegramBotToken == "" {
-		sl.ReportError(c.Secrets.TelegramBotToken, "Secrets.TelegramBotToken", "secrets.telegram_bot_token", "required", "a site uses the telegram channel")
-	}
-	if needsWhatsAppToken && c.Secrets.WhatsAppToken == "" {
-		sl.ReportError(c.Secrets.WhatsAppToken, "Secrets.WhatsAppToken", "secrets.whatsapp_token", "required", "a site uses the whatsapp channel")
 	}
 
-	// Domain mappings serve one hostname each, so they need the sites list.
-	if c.Domains.Enabled && len(c.Sites) == 0 {
-		sl.ReportError(c.Domains.Enabled, "Domains.Enabled", "domains.enabled", "requires_sites", "")
+	// Single-site (fallback) mode: the top-level spa keys are deployed as
+	// environment variables.
+	if len(c.Sites) == 0 && c.SPA.Mode == SPAModeProxy && c.SPA.ProxyURL == "" {
+		sl.ReportError(c.SPA.ProxyURL, "SPA.ProxyURL", "spa.proxy_url", "required", "spa.mode = proxy")
 	}
-
-	// Single-site (fallback) mode: the top-level spa/notify keys are deployed
-	// as environment variables.
-	if len(c.Sites) == 0 {
-		if c.SPA.Mode == SPAModeProxy && c.SPA.ProxyURL == "" {
-			sl.ReportError(c.SPA.ProxyURL, "SPA.ProxyURL", "spa.proxy_url", "required", "spa.mode = proxy")
-		}
-		if c.Notify.Channel == NotifyChannelEmail {
-			if c.Notify.Email.Adapter == EmailAdapterResend && c.Secrets.ResendAPIKey == "" {
-				sl.ReportError(c.Secrets.ResendAPIKey, "Secrets.ResendAPIKey", "secrets.resend_api_key", "required", "email.adapter = resend")
-			}
-			if c.Notify.Email.From == "" {
-				sl.ReportError(c.Notify.Email.From, "Notify.Email.From", "notify.email.from", "required", "single-site email channel")
-			}
-		}
-	}
-	if c.Secrets.CookieSecret == "" {
-		sl.ReportError(c.Secrets.CookieSecret, "Secrets.CookieSecret", "secrets.cookie_secret", "required", "default ip-and-cookie strategy")
+	if c.Usage.Strategy != UsageStrategyIP && c.Secrets.CookieSecret == "" {
+		sl.ReportError(c.Secrets.CookieSecret, "Secrets.CookieSecret", "secrets.cookie_secret", "required", "cookie strategy")
 	}
 
 	if mi, ok := memoryMi(c.Service.Memory); ok && mi < minMemoryMi && !c.Service.CPUIdle {
@@ -334,8 +284,8 @@ func fieldMessage(fe validator.FieldError) string {
 	if fe.Tag() == "min_memory" {
 		return fmt.Sprintf("%s must be at least %sMi when CPU is always allocated (set service.cpu_idle: true or raise the limit) (value %q)", ns, fe.Param(), fe.Value())
 	}
-	if fe.Tag() == "requires_sites" {
-		return fmt.Sprintf("%s requires a non-empty sites list (value %q)", ns, fe.Value())
+	if fe.Tag() == "site_domain" {
+		return fmt.Sprintf("%s of site %q must be a block like { enabled: true } (value %v)", ns, fe.Param(), fe.Value())
 	}
 	return fmt.Sprintf("%s failed %s validation (value %q)", ns, fe.Tag(), fe.Value())
 }

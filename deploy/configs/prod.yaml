@@ -4,9 +4,8 @@
 #   GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:preview STACK=prod
 #   GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:up     STACK=prod
 #
-# Secrets via environment (never committed):
+# Secrets via environment (never committed), only for cookie strategies:
 #   export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
-#   export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
 #
 # The image reference is pinned below (the digest printed by the CI build);
 # GOSERVE_DEPLOY_IMAGE_REF still overrides it, which is handy for one-off
@@ -32,28 +31,33 @@ service:
   public: true
   env: {}
 
-# One Cloud Run domain mapping per site host (Google-managed TLS certificate).
-# Cloud DNS is managed by hand: after `pulumi up`, read the required records
-# with `pulumi stack output dns_records -s prod`.
-domains:
-  enabled: true
-
+# Sites. `domain.enabled` creates a Cloud Run domain mapping for that host
+# (Google-managed TLS certificate). Cloud DNS is managed by hand: after
+# `pulumi up`, read the required records with
+# `pulumi stack output dns_records -s prod`.
 sites:
   - host: dge.devskit.net
+    domain:
+      enabled: true
     spa:
       mode: gcs
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/
-    notify:
-      channel: email
-      email:
-        adapter: resend
-        from: "dge <no-reply@dge.ferroeacciaio.it>"
+    gateway:
+      cors:
+        allow_origins: []          # same-origin SPA: no CORS needed
+      routes: []
+      # Example (the bearer token is passed through; the upstream validates it):
+      #  - prefix: /api/orders
+      #    upstream: https://orders-xyz-ew.a.run.app
+      #    strip_prefix: true
+      #    methods: [GET, POST]
+      #    auth: { required: true }
+      #    rate_limit: { enabled: true, max_requests_per_window: 60, window: 1m }
     usage:
-      max_sends_per_window: 10
-      max_recipients_per_request: 10
-      window: 1h
+      max_requests_per_window: 120
+      window: 1m
 
 # Single-site fallback keys (ignored in multi-site mode above).
 spa:
@@ -61,16 +65,9 @@ spa:
   bucket: ""
   seed_dir: "../dev/sample-spa"
   proxy_url: ""
-notify:
-  channel: email
-  email:
-    adapter: resend
-    from: ""
 usage:
+  strategy: ip               # ip | cookie | ip-and-cookie (cookie strategies need cookie_secret)
   client_ip_source: x_forwarded_for
 
 secrets:
-  cookie_secret: ""          # via GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET
-  resend_api_key: ""         # via GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY
-  telegram_bot_token: ""     # via GOSERVE_DEPLOY_SECRETS_TELEGRAM_BOT_TOKEN
-  whatsapp_token: ""         # via GOSERVE_DEPLOY_SECRETS_WHATSAPP_TOKEN
+  cookie_secret: ""          # via GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET (cookie strategies only)

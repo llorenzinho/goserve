@@ -15,13 +15,12 @@ import (
 
 func testCfg() config.UsageConfig {
 	return config.UsageConfig{
-		Strategy:                config.UsageStrategyIPAndCookie,
-		MaxSendsPerWindow:       2,
-		MaxRecipientsPerRequest: 10,
-		Window:                  time.Hour,
-		CookieName:              "gs_id",
-		CookieSecret:            "test-secret-change-me",
-		CookieTTL:               time.Hour,
+		Strategy:             config.UsageStrategyIPAndCookie,
+		MaxRequestsPerWindow: 2,
+		Window:               time.Hour,
+		CookieName:           "gs_id",
+		CookieSecret:         "test-secret-change-me",
+		CookieTTL:            time.Hour,
 	}
 }
 
@@ -182,7 +181,7 @@ func TestAllowAnchorsToIP(t *testing.T) {
 
 	statuses := make([]bool, 0, 3)
 	for i := 0; i < 3; i++ {
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/email", nil)
+		r := httptest.NewRequest(http.MethodPost, "/api/orders", nil)
 		r.AddCookie(signedCookie(t, testCfg().CookieSecret))
 		res, err := l.Allow(r.Context(), r)
 		if err != nil {
@@ -212,7 +211,7 @@ func TestAllowCompositeStricter(t *testing.T) {
 
 	// Same IP, same cookie: ip budget (limit 2) exhausts on request 3.
 	for i := 0; i < 3; i++ {
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/email", nil)
+		r := httptest.NewRequest(http.MethodPost, "/api/orders", nil)
 		res, err := l.Allow(r.Context(), r)
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +224,7 @@ func TestAllowCompositeStricter(t *testing.T) {
 
 func TestAllowStoreError(t *testing.T) {
 	l := New(&failingStore{}, testCfg())
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/email", nil)
+	r := httptest.NewRequest(http.MethodPost, "/api/orders", nil)
 	if _, err := l.Allow(r.Context(), r); err == nil {
 		t.Error("Allow() = nil error, want propagated store error")
 	}

@@ -1,5 +1,6 @@
-// Command server is the goserve HTTP server: it serves an SPA from a pluggable
-// backend and exposes email-sending endpoints with per-client rate limiting.
+// Command server is the goserve HTTP server: an API gateway that forwards
+// configured path prefixes to internal services (CORS, credential policy,
+// per-client rate limiting) and serves an SPA from a pluggable backend.
 package main
 
 import (
@@ -37,7 +38,7 @@ func run() error {
 	log := logger.New(cfg.Logger)
 	log.Info("starting goserve",
 		"spa_mode", cfg.SPA.Mode,
-		"notify_channel", cfg.Notify.Channel,
+		"sites", len(cfg.Sites),
 		"addr", serverAddr(cfg),
 	)
 
@@ -47,6 +48,7 @@ func run() error {
 	srv := do.MustInvoke[*http.Server](injector)
 	registry := do.MustInvoke[*sites.Registry](injector)
 	defer func() { _ = registry.Close() }()
+	log.Info("gateway ready", "routes", registry.Routes())
 
 	// Run the listener in the background, surfacing fatal errors on a channel.
 	serverErr := make(chan error, 1)

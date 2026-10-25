@@ -26,8 +26,6 @@ const (
 	//nolint:gosec // Secret Manager resource ids (not credentials).
 	cookieSecretID = "goserve-cookie-secret"
 	//nolint:gosec // Secret Manager resource ids (not credentials).
-	resendSecretID = "goserve-resend-api-key"
-	//nolint:gosec // Secret Manager resource ids (not credentials).
 	appConfigSecretID = "goserve-app-config"
 )
 
@@ -35,8 +33,9 @@ const (
 // service. The container image is built and pushed by the CI pipeline and
 // referenced by digest via cfg.Image.Ref — Pulumi never builds images.
 //
-// In multi-site mode the rendered app config (sites + usage) is stored in
-// Secret Manager and mounted into the container at /app/config/config.yaml.
+// When the app needs a config file (multi-site mode, or gateway routes in
+// single-site mode) the rendered app config is stored in Secret Manager and
+// mounted into the container at /app/config/config.yaml.
 func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	gcpProvider, err := gcp.NewProvider(ctx, "gcp", &gcp.ProviderArgs{
 		Project: pulumi.String(cfg.Project),
@@ -48,6 +47,7 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	opts := []pulumi.ResourceOption{pulumi.Provider(gcpProvider)}
 
 	sitesMode := len(cfg.Sites) > 0
+	configFile := sitesMode || len(cfg.Gateway) > 0
 
 	// 1. SPA buckets: in multi-site mode each site references its own bucket
 	// (pre-existing, no creation/seed); in single-site mode create + seed when
@@ -77,21 +77,17 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 		}
 	}
 
-	// 2. Secrets: cookie signing secret, optional resend API key, and the
-	// rendered app config in multi-site mode.
-	cookieSecret, _, err := makeSecret(ctx, gcpProvider, cfg.Project, "cookie-secret", cookieSecretID, cfg.Secrets.CookieSecret)
-	if err != nil {
-		return err
-	}
-	var resendSecret *secretmanager.Secret
-	if cfg.Secrets.ResendAPIKey != "" {
-		resendSecret, _, err = makeSecret(ctx, gcpProvider, cfg.Project, "resend-secret", resendSecretID, cfg.Secrets.ResendAPIKey)
+	// 2. Secrets: optional cookie signing secret and the rendered app config
+	// when the app needs a config file.
+	var cookieSecret *secretmanager.Secret
+	if cfg.Secrets.CookieSecret != "" {
+		cookieSecret, _, err = makeSecret(ctx, gcpProvider, cfg.Project, "cookie-secret", cookieSecretID, cfg.Secrets.CookieSecret)
 		if err != nil {
 			return err
 		}
 	}
 	var appConfigSecret *secretmanager.Secret
-	if sitesMode {
+	if configFile {
 		rendered, err := renderAppConfig(cfg)
 		if err != nil {
 			return err
@@ -131,20 +127,13 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	}, opts...); err != nil {
 		return fmt.Errorf("artifact registry reader grant: %w", err)
 	}
-	if _, err := secretmanager.NewSecretIamMember(ctx, "sa-cookie-reader", &secretmanager.SecretIamMemberArgs{
-		SecretId: cookieSecret.ID(),
-		Role:     pulumi.String("roles/secretmanager.secretAccessor"),
-		Member:   saMember,
-	}, opts...); err != nil {
-		return fmt.Errorf("cookie secret grant: %w", err)
-	}
-	if resendSecret != nil {
-		if _, err := secretmanager.NewSecretIamMember(ctx, "sa-resend-reader", &secretmanager.SecretIamMemberArgs{
-			SecretId: resendSecret.ID(),
+	if cookieSecret != nil {
+		if _, err := secretmanager.NewSecretIamMember(ctx, "sa-cookie-reader", &secretmanager.SecretIamMemberArgs{
+			SecretId: cookieSecret.ID(),
 			Role:     pulumi.String("roles/secretmanager.secretAccessor"),
 			Member:   saMember,
 		}, opts...); err != nil {
-			return fmt.Errorf("resend secret grant: %w", err)
+			return fmt.Errorf("cookie secret grant: %w", err)
 		}
 	}
 	if appConfigSecret != nil {
@@ -167,7 +156,7 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	}
 
 	// 4. Cloud Run service.
-	env, err := containerEnv(cfg, sitesMode)
+	env, err := containerEnv(cfg, sitesMode, configFile)
 	if err != nil {
 		return err
 	}
@@ -231,7 +220,8 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 		return fmt.Errorf("cloud run service: %w", err)
 	}
 
-	// 5. Public access (the server enforces its own per-client rate limits).
+	// 5. Public access (the gateway enforces its own auth checks and
+	// per-client rate limits).
 	if cfg.Service.Public {
 		if _, err := cloudrunv2.NewServiceIamMember(ctx, "public-invoker", &cloudrunv2.ServiceIamMemberArgs{
 			Project:  pulumi.String(cfg.Project),
@@ -244,13 +234,12 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 		}
 	}
 
-	// 6. Domain mappings: one per site host, so the service answers on the
-	// tenant hostnames over HTTPS with a Google-managed certificate. Cloud DNS
-	// is not managed here; the required records are exported as `dns_records`.
-	if cfg.Domains.Enabled {
-		if err := createDomainMappings(ctx, cfg, service, opts); err != nil {
-			return err
-		}
+	// 6. Domain mappings: one per site that enables domain.enabled, so the
+	// service answers on that hostname over HTTPS with a Google-managed
+	// certificate. Cloud DNS is not managed here; the required records are
+	// exported as `dns_records`.
+	if err := createDomainMappings(ctx, cfg, service, opts); err != nil {
+		return err
 	}
 
 	ctx.Export("url", service.Uri)
@@ -258,76 +247,43 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 	return nil
 }
 
-// containerEnv assembles the GOSERVE_* environment variables for the Cloud Run
-// container. In multi-site mode the whole app config comes from the mounted
-// config file; in single-site mode settings are passed as env vars and
-// secrets are referenced through Secret Manager by short name with version
-// "latest" (so value rotation does not require a redeploy).
-func containerEnv(cfg config.Config, sitesMode bool) (cloudrunv2.ServiceTemplateContainerEnvArray, error) {
-	if sitesMode {
-		env := cloudrunv2.ServiceTemplateContainerEnvArray{
-			&cloudrunv2.ServiceTemplateContainerEnvArgs{
-				Name:  pulumi.String("GOSERVE_CONFIG"),
-				Value: pulumi.String("/app/config/config.yaml"),
-			},
-		}
-		for k, v := range cfg.Service.Env {
+// containerEnv assembles the environment of the Cloud Run container. With a
+// mounted config file GOSERVE_CONFIG points at it; in single-site mode the
+// spa/usage settings are passed as env vars (they override the file). Secrets
+// are referenced through Secret Manager by short name with version "latest"
+// (so value rotation does not require a redeploy).
+func containerEnv(cfg config.Config, sitesMode, configFile bool) (cloudrunv2.ServiceTemplateContainerEnvArray, error) {
+	var env cloudrunv2.ServiceTemplateContainerEnvArray
+	if configFile {
+		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
+			Name:  pulumi.String("GOSERVE_CONFIG"),
+			Value: pulumi.String("/app/config/config.yaml"),
+		})
+	}
+
+	if !sitesMode {
+		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_SPA_MODE"), Value: pulumi.String(cfg.SPA.Mode)})
+		switch cfg.SPA.Mode {
+		case config.SPAModeGCS:
+			if cfg.SPA.Bucket == "" {
+				return nil, errors.New("spa mode gcs requires a bucket in single-site mode")
+			}
 			env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
-				Name:  pulumi.String(k),
-				Value: pulumi.String(v),
+				Name: pulumi.String("GOSERVE_SPA_GCS_BUCKET"), Value: pulumi.String(cfg.SPA.Bucket),
+			})
+		case config.SPAModeProxy:
+			env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
+				Name: pulumi.String("GOSERVE_SPA_PROXY_URL"), Value: pulumi.String(cfg.SPA.ProxyURL),
 			})
 		}
-		return env, nil
-	}
-
-	var spaBucket pulumi.StringInput
-	env := cloudrunv2.ServiceTemplateContainerEnvArray{
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_SPA_MODE"), Value: pulumi.String(cfg.SPA.Mode)},
-	}
-	switch cfg.SPA.Mode {
-	case config.SPAModeGCS:
-		if cfg.SPA.Bucket == "" {
-			return nil, errors.New("spa mode gcs requires a bucket in single-site mode")
+		env = append(env,
+			&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_STRATEGY"), Value: pulumi.String(cfg.Usage.Strategy)},
+			&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_COOKIE_SECURE"), Value: pulumi.String("true")},
+			&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_CLIENT_IP_SOURCE"), Value: pulumi.String(cfg.Usage.ClientIPSource)},
+		)
+		if cfg.Secrets.CookieSecret != "" {
+			env = append(env, secretEnv("GOSERVE_USAGE_COOKIE_SECRET", cookieSecretID))
 		}
-		spaBucket = pulumi.String(cfg.SPA.Bucket)
-		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("GOSERVE_SPA_GCS_BUCKET"), Value: spaBucket,
-		})
-	case config.SPAModeProxy:
-		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("GOSERVE_SPA_PROXY_URL"), Value: pulumi.String(cfg.SPA.ProxyURL),
-		})
-	}
-
-	env = append(env,
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_CHANNEL"), Value: pulumi.String(cfg.Notify.Channel)},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_ADAPTER"), Value: pulumi.String(cfg.Notify.Email.Adapter)},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_FROM"), Value: pulumi.String(cfg.Notify.Email.From)},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_COOKIE_SECURE"), Value: pulumi.String("true")},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("GOSERVE_USAGE_CLIENT_IP_SOURCE"), Value: pulumi.String(cfg.Usage.ClientIPSource)},
-		&cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("GOSERVE_USAGE_COOKIE_SECRET"),
-			ValueSource: &cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs{
-				SecretKeyRef: &cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs{
-					Secret:  pulumi.String(cookieSecretID),
-					Version: pulumi.String("latest"),
-				},
-			},
-		},
-	)
-	switch cfg.Notify.Email.Adapter {
-	case config.EmailAdapterResend:
-		env = append(env, &cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY"),
-			ValueSource: &cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs{
-				SecretKeyRef: &cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs{
-					Secret:  pulumi.String(resendSecretID),
-					Version: pulumi.String("latest"),
-				},
-			},
-		})
-	case config.EmailAdapterSMTP:
-		// SMTP host/port/credentials are supplied through service.env.
 	}
 
 	for k, v := range cfg.Service.Env {
@@ -337,6 +293,19 @@ func containerEnv(cfg config.Config, sitesMode bool) (cloudrunv2.ServiceTemplate
 		})
 	}
 	return env, nil
+}
+
+// secretEnv exposes the latest version of a Secret Manager secret as an env var.
+func secretEnv(name, secretID string) *cloudrunv2.ServiceTemplateContainerEnvArgs {
+	return &cloudrunv2.ServiceTemplateContainerEnvArgs{
+		Name: pulumi.String(name),
+		ValueSource: &cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs{
+			SecretKeyRef: &cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs{
+				Secret:  pulumi.String(secretID),
+				Version: pulumi.String("latest"),
+			},
+		},
+	}
 }
 
 // siteBuckets collects the unique GCS buckets referenced by the sites.
@@ -366,13 +335,13 @@ func siteBuckets(cfg config.Config) []string {
 	return buckets
 }
 
-// createDomainMappings creates one Cloud Run domain mapping per site host and
-// exports the DNS records each mapping requires as the `dns_records` stack
+// createDomainMappings creates one Cloud Run domain mapping per site with
+// domain.enabled and exports the DNS records each mapping requires as the `dns_records` stack
 // output (host → ["TYPE NAME DATA", ...]). Cloud DNS lives outside this stack,
 // so the records are applied by hand.
 func createDomainMappings(ctx *pulumi.Context, cfg config.Config, service *cloudrunv2.Service, opts []pulumi.ResourceOption) error {
 	records := pulumi.Map{}
-	for _, host := range siteHosts(cfg) {
+	for _, host := range mappedHosts(cfg) {
 		dm, err := cloudrun.NewDomainMapping(ctx, "dm-"+resourceName(host), &cloudrun.DomainMappingArgs{
 			Location: pulumi.String(cfg.Region),
 			Name:     pulumi.String(host),
@@ -405,11 +374,12 @@ func createDomainMappings(ctx *pulumi.Context, cfg config.Config, service *cloud
 	return nil
 }
 
-// siteHosts returns the configured site hostnames, in config order.
-func siteHosts(cfg config.Config) []string {
-	hosts := make([]string, 0, len(cfg.Sites))
+// mappedHosts returns the hostnames of the sites that enable a domain
+// mapping, in config order.
+func mappedHosts(cfg config.Config) []string {
+	var hosts []string
 	for _, site := range cfg.Sites {
-		if host, _ := site["host"].(string); host != "" {
+		if host, _ := site["host"].(string); host != "" && config.SiteDomainMapping(site) {
 			hosts = append(hosts, host)
 		}
 	}
@@ -430,60 +400,31 @@ func derefString(s *string) string {
 	return *s
 }
 
-// renderAppConfig produces the goserve application config YAML for multi-site
-// mode: the sites list (verbatim) plus the global usage block. The channel
-// secrets (resend API key, telegram bot token, whatsapp token) are injected
-// into each site's notify block from the deployment secrets; the whole
-// document lives in Secret Manager, so it is encrypted at rest.
+// renderAppConfig produces the goserve application config YAML: the sites
+// list (multi-site mode) or the single-site gateway block, both verbatim, plus
+// the global usage block. The document lives in Secret Manager because it
+// carries the cookie secret when one is set.
 func renderAppConfig(cfg config.Config) (string, error) {
-	sites := make([]map[string]any, 0, len(cfg.Sites))
-	for _, site := range cfg.Sites {
-		s := deepCopyMap(site)
-		if notify, ok := s["notify"].(map[string]any); ok {
-			channel, _ := notify["channel"].(string)
-			switch channel {
-			case config.NotifyChannelEmail:
-				if email, ok := notify["email"].(map[string]any); ok {
-					if adapter, _ := email["adapter"].(string); adapter == config.EmailAdapterResend {
-						resend, _ := email["resend"].(map[string]any)
-						if resend == nil {
-							resend = map[string]any{}
-							email["resend"] = resend
-						}
-						resend["api_key"] = cfg.Secrets.ResendAPIKey
-					}
-				}
-			case config.NotifyChannelTelegram:
-				telegram, _ := notify["telegram"].(map[string]any)
-				if telegram == nil {
-					telegram = map[string]any{}
-					notify["telegram"] = telegram
-				}
-				telegram["bot_token"] = cfg.Secrets.TelegramBotToken
-			case config.NotifyChannelWhatsApp:
-				wa, _ := notify["whatsapp"].(map[string]any)
-				if wa == nil {
-					wa = map[string]any{}
-					notify["whatsapp"] = wa
-				}
-				wa["token"] = cfg.Secrets.WhatsAppToken
-			}
-		}
-		sites = append(sites, s)
+	usage := map[string]any{
+		"strategy":         cfg.Usage.Strategy,
+		"cookie_name":      "gs_id",
+		"cookie_secure":    true,
+		"client_ip_source": cfg.Usage.ClientIPSource,
 	}
-
-	doc := map[string]any{
-		"sites": sites,
-		"usage": map[string]any{
-			"strategy":                   "ip-and-cookie",
-			"cookie_name":                "gs_id",
-			"cookie_secure":              true,
-			"cookie_secret":              cfg.Secrets.CookieSecret,
-			"client_ip_source":           cfg.Usage.ClientIPSource,
-			"max_sends_per_window":       5,
-			"max_recipients_per_request": 10,
-			"window":                     "1h",
-		},
+	if cfg.Secrets.CookieSecret != "" {
+		usage["cookie_secret"] = cfg.Secrets.CookieSecret
+	}
+	doc := map[string]any{"usage": usage}
+	if len(cfg.Sites) > 0 {
+		sites := make([]map[string]any, 0, len(cfg.Sites))
+		for _, site := range cfg.Sites {
+			s := deepCopyMap(site)
+			delete(s, config.SiteDomainKey) // deploy-only
+			sites = append(sites, s)
+		}
+		doc["sites"] = sites
+	} else if len(cfg.Gateway) > 0 {
+		doc["gateway"] = deepCopyMap(cfg.Gateway)
 	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {

@@ -1,29 +1,33 @@
 # goserve
 
-A modular Go (1.27) HTTP server that:
+A modular Go (1.27) **API gateway** built on [Gin](https://gin-gonic.com) that:
 
-1. **Serves a single-page application** from a pluggable backend — a local directory, an **S3-compatible bucket**, a **GCS bucket**, or a reverse proxy to **another FQDN** — with client-side-routing fallback to the index document.
-2. **Sends notifications through pluggable channels** — email (SMTP, [Resend](https://resend.com), or a dev logger), **Telegram** and **WhatsApp** — behind a single `notify.Sender` interface.
-3. **Rate-limits and tracks notification usage per client** via a hardened identity — hashed **client IP** and/or an **HMAC-signed cookie** (strategy-configurable) — over a storage-agnostic `ratelimit.Store` (in-memory now, Redis-ready).
+1. **Forwards API calls to internal services** — each route maps a path prefix to an upstream URL, with an allow-list of HTTP methods, an optional prefix strip, a per-route timeout and body limit. A route is **public** or **requires a bearer token** (presence only); either way the client's `Authorization` header is passed through unchanged and the internal service validates it — the gateway never holds or substitutes credentials.
+2. **Applies the security policies at the edge** — CORS ([`gin-contrib/cors`](https://github.com/gin-contrib/cors)), security headers ([`gin-contrib/secure`](https://github.com/gin-contrib/secure) + Permissions-Policy/COOP), request IDs ([`gin-contrib/requestid`](https://github.com/gin-contrib/requestid)), path-traversal guard, anti-spoofing of forwarding headers, upstream fingerprint stripping and **per-client rate limiting** (hashed client IP and/or HMAC-signed cookie) over a storage-agnostic `ratelimit.Store`.
+3. **Serves a single-page application** for every other path, from a pluggable backend — a local directory, an **S3-compatible bucket**, a **GCS bucket**, or a reverse proxy to **another FQDN** — with client-side-routing fallback to the index document.
 
-Everything is configured in one YAML file with **environment-variable overrides**, wired together with **dependency injection** ([`samber/do/v2`](https://do.samber.dev)) at a composition root. Docker Compose gives a full dev stack with **hot reload** ([`air`](https://github.com/air-verse/air)), Mailpit, and LocalStack. [go-task](https://taskfile.dev) automates the common flows.
+Email/notification sending moved to a dedicated service; this repo no longer sends messages.
+
+Everything is configured in one YAML file with **environment-variable overrides**, wired together with **dependency injection** ([`samber/do/v2`](https://do.samber.dev)) at a composition root. Docker Compose gives a full dev stack with **hot reload** ([`air`](https://github.com/air-verse/air)), LocalStack and an example internal API. [go-task](https://taskfile.dev) automates the common flows.
 
 ## Layout
 
 ```
 cmd/server            entrypoint (config → DI graph → graceful shutdown)
-internal/app          composition root: samber/do/v2 providers
-internal/config       viper loader: YAML + GOSERVE_* env overrides
-internal/logger       slog JSON structured logger
-internal/server       http.Server construction
+cmd/example-api       tiny internal service used in dev and integration tests
+internal/app          composition root: samber/do/v2 providers, root gin engine
+internal/config       viper loader: YAML + GOSERVE_* env overrides, validation
+internal/gateway      gateway routes: reverse proxy, credential policy, per-route chain
+internal/middleware   gin middleware: request-id, access log, recovery, security headers,
+                      CORS, path guard, body limit, bearer check, client cookie, rate limit
+internal/sites        per-host tenant registry (gateway routes + SPA per hostname)
 internal/spa          SPA serving: local | s3 | gcs | proxy
-internal/notify        notification channels: log | email (smtp/resend) | telegram | whatsapp
-internal/api          HTTP handlers: health, notify, usage
-internal/middleware   request-id, access log, recovery, client cookie, rate limit
+internal/api          handlers answered by the gateway itself (health)
 internal/limiter      strategy-aware identity + rate-limit enforcement (IP & signed cookie)
-internal/sites        per-host tenant registry (multi-site: SPA/notify/limits per hostname)
 internal/token        HMAC-signed cookie tokens (client can't forge identity)
 internal/ratelimit    Store interface + in-memory sliding window
+internal/exampleapi   handlers of cmd/example-api
+test/integration      end-to-end tests (build tag `integration`)
 deploy/               Pulumi program: build → push → Cloud Run (one config per project)
 dev/sample-spa        demo SPA (also uploaded to S3 in dev)
 ```
@@ -31,87 +35,109 @@ dev/sample-spa        demo SPA (also uploaded to S3 in dev)
 ## Quick start
 
 ```sh
-# Local, no Docker: serves dev/sample-spa, logs notifications
+# Local, no Docker: serves dev/sample-spa, no gateway routes
 task run                # or: go run ./cmd/server
 # → http://localhost:8080
 ```
 
 ```sh
-# Full dev stack: hot reload + LocalStack (S3) + Mailpit
+# Full dev stack: hot reload + LocalStack (S3) + example-api behind the gateway
 task dev                # docker compose up --build
-# → app http://localhost:8080  ·  mail UI http://localhost:8025  ·  S3 http://localhost:4566
+# → app http://localhost:8080  ·  S3 http://localhost:4566
+curl localhost:8080/api/public/ping
+curl -X POST -H 'Authorization: Bearer any' localhost:8080/api/orders -d '{"item":"rebar","quantity":3}'
 ```
 
-`task dev` runs the app with `spa.mode=s3` against LocalStack and `notify.channel=email` (`notify.email.adapter=smtp`) against Mailpit. Open `http://localhost:8025` to see delivered emails.
+`task dev` loads [`config/dev.yaml`](config/dev.yaml): the SPA comes from LocalStack and `/api/*` is forwarded to the `example-api` container (not published on the host — reachable only through the gateway).
 
-Other tasks: `task test`, `task lint`, `task build`, `task dev:down`, `task list` (full list).
+Other tasks: `task test`, `task test:integration`, `task lint`, `task build`, `task run:example-api`, `task dev:down`, `task list` (full list).
 
 ## Configuration
 
 Load from `config/config.yaml` (set `GOSERVE_CONFIG` to point elsewhere) with environment overrides. Precedence: **env > file > defaults**.
 
-Env vars use the `GOSERVE_` prefix and underscore separators: `notify.email.smtp.host` → `GOSERVE_NOTIFY_EMAIL_SMTP_HOST`.
+Env vars use the `GOSERVE_` prefix and underscore separators: `spa.s3.bucket` → `GOSERVE_SPA_S3_BUCKET`. Lists of objects (`gateway.routes`, `sites`) can only be set in the file.
+
+### Gateway routes
 
 ```yaml
-spa:
-  mode: s3                # local | s3 | gcs | proxy
-  s3:
-    bucket: spa-assets
-    endpoint: http://localstack:4566   # optional; enables LocalStack/MinIO
-    use_path_style: true
-notify:
-  channel: email          # log | email | telegram | whatsapp
-  email:
-    adapter: smtp         # log | smtp | resend
-    smtp: { host: mailpit, port: 1025 }
-usage:
-  strategy: ip-and-cookie  # ip | cookie | ip-and-cookie — see "Rate limiting"
-  max_sends_per_window: 5
-  window: 1h
-  max_recipients_per_request: 50
-  cookie_secret: "<generate a long random secret>"   # REQUIRED for cookie strategies
-  trusted_proxies: ["10.0.0.0/8"]   # only these may set X-Forwarded-For
+gateway:
+  cors:
+    allow_origins: ["https://app.example.com"]   # empty = CORS disabled; "*" not allowed with credentials
+    allow_headers: [Authorization, Content-Type, X-Request-ID]
+    expose_headers: [X-Request-ID, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After]
+    allow_credentials: false
+    max_age: 12h
+  routes:
+    - prefix: /api/orders              # matches /api/orders and /api/orders/*
+      upstream: https://orders.internal.example.com/v1
+      strip_prefix: true               # /api/orders/42 → /v1/42
+      methods: [GET, POST]             # anything else → 405
+      timeout: 10s                     # upstream response headers (default 30s) → 504
+      max_body_bytes: 1048576          # default 1 MiB → 413
+      forward_cookies: false           # default: Cookie never forwarded
+      auth:
+        required: true                 # 401 without "Authorization: Bearer <token>"; false = public route
+      rate_limit:
+        enabled: true                  # dedicated budget for this route, per client
+        max_requests_per_window: 60    # default usage.max_requests_per_window
+        window: 1m                     # default usage.window
 ```
 
-Examples:
+The client's `Authorization` header always reaches the upstream unchanged, on public and protected routes alike. The gateway **never verifies tokens** and never adds credentials of its own: `auth.required` only keeps anonymous traffic off a route, so **every upstream must validate the token itself** (signature, issuer, audience, expiry). A forged token passes the gateway and is rejected by the service.
 
-| Goal | Setting |
-| --- | --- |
-| Proxy an existing app | `GOSERVE_SPA_MODE=proxy GOSERVE_SPA_PROXY_URL=https://app.example.com` |
-| GCS bucket | `GOSERVE_SPA_MODE=gcs GOSERVE_SPA_GCS_BUCKET=my-app` |
-| Send via Resend | `GOSERVE_NOTIFY_CHANNEL=email GOSERVE_NOTIFY_EMAIL_ADAPTER=resend GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY=re_...` |
-| Send via Telegram | `GOSERVE_NOTIFY_CHANNEL=telegram GOSERVE_NOTIFY_TELEGRAM_BOT_TOKEN=123:abc` |
-| Raise the limit | `GOSERVE_USAGE_MAX_SENDS_PER_WINDOW=50` |
-| Cap recipients per request | `GOSERVE_USAGE_MAX_RECIPIENTS_PER_REQUEST=10` |
-| IP-only limiting (no cookies/secret) | `GOSERVE_USAGE_STRATEGY=ip` |
-| Plain-HTTP dev | `GOSERVE_USAGE_COOKIE_SECURE=false` |
+Rules (checked at startup, with the offending `gateway.routes[i]` in the error):
+
+- prefixes start with `/`, have no trailing slash, contain only unreserved URL characters, are unique and **never nested** (`/api` and `/api/orders` cannot coexist) and cannot shadow `/healthz`;
+- `upstream` is an absolute `http(s)` URL.
+
+### Security
+
+Applied to every response, gateway and SPA alike:
+
+- `security.*` headers: HSTS, `X-Frame-Options`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, optional CSP, `Permissions-Policy`, `Cross-Origin-Opener-Policy`.
+- Request paths with dot-segments, encoded slashes/backslashes or control characters are rejected (`400`) before routing.
+- `X-Request-ID` is accepted only when well-formed, otherwise regenerated; it is propagated upstream.
+- Inbound `Forwarded`/`X-Forwarded-*`/`X-Real-IP` are discarded; the gateway sets `X-Forwarded-For` to the client IP it resolved (`usage.client_ip_source` / `usage.trusted_proxies`) and `X-Forwarded-Host`.
+- Upstream `Server`/`X-Powered-By` and `Access-Control-*` headers are stripped (the gateway owns CORS); upstream errors return a generic JSON `502`/`504` without internal addresses.
+- `OPTIONS` is answered by the gateway and never forwarded; `server.max_header_bytes` and the HTTP server timeouts bound slow or oversized requests.
+
+### Rate limiting
+
+Routes with `rate_limit.enabled` get their own budget. Clients are identified by their **real IP address** (hashed) and/or an **HMAC-signed `gs_id` cookie**, depending on `usage.strategy`:
+
+- `ip` (default) — one budget per IP.
+- `cookie` — one budget per signed cookie (requires `usage.cookie_secret`).
+- `ip-and-cookie` — **both** budgets enforced; the stricter one governs (requires `usage.cookie_secret`).
+
+When a budget is exhausted the gateway returns `429` with `Retry-After` and `X-RateLimit-*` headers. Behind Cloud Run, set `GOSERVE_USAGE_CLIENT_IP_SOURCE=x_forwarded_for` so limits key on the real caller IP.
 
 ## API
 
 | Route | Description |
 | --- | --- |
-| `GET /healthz` | Liveness probe |
-| `POST /api/v1/notify` | Send a notification through the site's channel. Body: `{"to":["..."],"subject":"...","text":"..."}` (or `html`). `to` is channel-specific (email / chat id / phone number). Responses `202` / `400` / `429` / `502` |
-| `GET /api/v1/usage` | Current usage for the identified client: `{"client_id":...,"usage":{"used":2,"limit":5,"remaining":3,"window":"1h0m0s"}}` |
-| `GET /` | The SPA (index-document fallback for client-side routes) |
+| `GET /healthz` | Liveness probe (answered by the gateway) |
+| `<route prefix>/*` | Forwarded to the route's upstream |
+| `GET /*` | The SPA (index-document fallback for client-side routes) |
 
-Rate limiting: clients are identified by their **real IP address** (hashed) and/or an **HMAC-signed `gs_id` cookie** (issued on first request, HTTP-only). The strategy decides which identity is enforced:
+## Example internal API
 
-- `ip` — one budget per IP. Cookies can't help; rotating or dropping them changes nothing.
-- `cookie` — one budget per signed cookie. Tokens are signed with `usage.cookie_secret`, so clients cannot forge identity — but they can still rotate cookies, which is why `ip-and-cookie` is the default.
-- `ip-and-cookie` — **both** budgets are enforced and the stricter one governs. A caller who rotates cookies still exhausts the shared per-IP budget, and a shared-NAT house is additionally capped per browser.
+[`cmd/example-api`](cmd/example-api) is a tiny service used by `task dev` and the integration tests: `GET /v1/public/ping`, `GET|POST /v1/orders`, `GET /v1/orders/{id}` and `GET /v1/me` (validate the bearer token: it must equal `EXAMPLE_API_TOKEN` when set, otherwise any non-empty token is accepted) and `/v1/echo/*` (reports what it received — handy to inspect forwarding).
 
-When the budget is exhausted, `POST /api/v1/notify` returns `429` with `Retry-After` and `X-RateLimit-*` headers. `usage.max_recipients_per_request` caps how many recipients a single call may carry, and `usage.trusted_proxies` controls which proxies may supply `X-Forwarded-For` (empty list = the header is never trusted).
+```sh
+EXAMPLE_API_TOKEN=secret task run:example-api   # :9000
+```
 
-> **Production:** set `GOSERVE_USAGE_COOKIE_SECRET` to a long random value. The server fails fast at startup if the strategy uses cookies and no secret is configured.
+## Tests
 
-Behind Cloud Run, set `GOSERVE_USAGE_CLIENT_IP_SOURCE=x_forwarded_for` so rate limiting keys on the real caller IP (Cloud Run appends it last to `X-Forwarded-For`).
+- `task test` — unit tests (`go test -race -cover ./...`).
+- `task test:integration` — [`test/integration`](test/integration) loads a real YAML config through `config.Load`, builds the full DI graph and drives a real gateway server in front of a real example-api over TCP: public/protected routes, token passthrough and upstream-side validation, header hygiene, CORS, 405/413/429/502, path traversal and SPA fallback.
 
 ## Multi-site (one service, many hostnames)
 
 `goserve` can act as a **multi-tenant origin** for similar frontend projects:
 the `Host` header selects the site configuration, and each site gets its own
-SPA backend, notification channel and rate-limit budget. Unknown hosts get `404`.
+SPA backend, gateway routes (with CORS policy) and rate-limit budget. Unknown hosts get `404`.
 
 ```yaml
 sites:
@@ -121,23 +147,26 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path in the bucket
-    notify:
-      channel: email                          # log | email | telegram | whatsapp
-      email:
-        adapter: resend
-        from: "dge <no-reply@dge.ferroeacciaio.it>"
+    gateway:
+      cors:
+        allow_origins: ["https://dge.ferroeacciaio.it"]
+      routes:
+        - prefix: /api/orders
+          upstream: https://orders-xyz.a.run.app
+          strip_prefix: true
+          methods: [GET, POST]
+          auth: { required: true }
     usage:
-      max_sends_per_window: 50
-      max_recipients_per_request: 10
-      window: 1h
+      max_requests_per_window: 50
+      window: 1m
 ```
 
-- Routing: middleware resolves `r.Host` (lowercase, port stripped) → site; SPA
-  handler, `POST /api/v1/notify` and `GET /api/v1/usage` use that site's sender,
-  fetcher and budget.
-- Rate limits are **per site** (independent budgets); identity/cookie settings
-  stay global.
-- When `sites` is empty the top-level `spa`/`notify`/`usage` keys serve as a
+- Routing: the root gin engine resolves `r.Host` (lowercase, port stripped) →
+  site, and hands the request to the site's own gin engine: gateway routes
+  first, the SPA for every other path.
+- Rate limits are **per site and per route** (independent budgets);
+  identity/cookie settings stay global.
+- When `sites` is empty the top-level `spa`/`gateway`/`usage` keys serve as a
   single site matching any host (legacy behavior).
 - On Cloud Run, Pulumi renders the `sites` block into the app config, stores it
   in Secret Manager and mounts it at `/app/config/config.yaml`.
@@ -178,7 +207,7 @@ Key points:
 ## Modularity
 
 - **SPA backend** — implement `spa.Fetcher` or switch `spa.mode`; no handler changes.
-- **Notification channel** — implement `notify.Sender` and register it in `notify.New`.
+- **Gateway route** — pure configuration (`gateway.routes`); per-route middleware lives in `gateway.(*Gateway).chain`.
 - **Rate-limit storage** — implement `ratelimit.Store` (3 methods) and swap the `MemoryStore` provider in `internal/app`; the limiter, middleware and API are untouched.
 - **DI graph** — every implementation is chosen by config or by one provider line in `internal/app/app.go`; tests inject fakes directly.
 
@@ -193,5 +222,6 @@ Key points:
 
 ```sh
 task docker:build
-docker run --rm -p 8080:8080 -e GOSERVE_SPA_MODE=s3 -e GOSERVE_SPA_S3_BUCKET=my-app goserve:latest
+docker run --rm -p 8080:8080 -v $PWD/config:/config -e GOSERVE_CONFIG=/config/config.yaml \
+  -e GOSERVE_SPA_MODE=s3 -e GOSERVE_SPA_S3_BUCKET=my-app goserve:latest
 ```

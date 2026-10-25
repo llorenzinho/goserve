@@ -1,7 +1,7 @@
 // Package limiter resolves the rate-limit identity of an HTTP request and
 // enforces the configured strategy against a ratelimit.Store.
 //
-// It is the security boundary against abusive email sending. Identity is
+// It is the security boundary against abusive use of the gateway routes. Identity is
 // derived from things the server can verify — the client's real IP address
 // and/or an HMAC-signed cookie token — never from unverified client-supplied
 // values. The IP address is always charged for ip and ip-and-cookie
@@ -38,10 +38,6 @@ func New(store ratelimit.Store, cfg config.UsageConfig) *Limiter {
 		trusted: parsePrefixes(cfg.TrustedProxies),
 	}
 }
-
-// MaxRecipientsPerRequest returns the configured hard cap on recipients in a
-// single email request.
-func (l *Limiter) MaxRecipientsPerRequest() int { return l.cfg.MaxRecipientsPerRequest }
 
 // Keys returns the store keys a request maps to under the configured strategy.
 // A client without a valid signed cookie maps to the IP key alone, so first

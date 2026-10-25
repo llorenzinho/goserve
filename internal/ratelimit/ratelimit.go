@@ -81,14 +81,14 @@ type windowState struct {
 
 // NewMemoryStore builds a sliding-window store from the usage configuration.
 func NewMemoryStore(cfg config.UsageConfig, opts ...Option) (*MemoryStore, error) {
-	if err := validate.Engine.Var(cfg.MaxSendsPerWindow, "gte=1"); err != nil {
-		return nil, &InvalidConfigError{Reason: "max_sends_per_window must be positive"}
+	if err := validate.Engine.Var(cfg.MaxRequestsPerWindow, "gte=1"); err != nil {
+		return nil, &InvalidConfigError{Reason: "max_requests_per_window must be positive"}
 	}
 	if err := validate.Engine.Var(cfg.Window.Nanoseconds(), "gt=0"); err != nil {
 		return nil, &InvalidConfigError{Reason: "window must be positive"}
 	}
 	s := &MemoryStore{
-		limit:  cfg.MaxSendsPerWindow,
+		limit:  cfg.MaxRequestsPerWindow,
 		window: cfg.Window,
 		now:    time.Now,
 		jobs:   make(map[string]*windowState),

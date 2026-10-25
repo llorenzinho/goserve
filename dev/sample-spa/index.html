@@ -13,7 +13,7 @@
     <nav>
       <a href="#/home">Home</a>
       <a href="#/about">About</a>
-      <a href="#/contact">Contact</a>
+      <a href="#/gateway">Gateway</a>
     </nav>
 
     <section id="view" class="view">
@@ -21,17 +21,18 @@
       <p id="page-text">This page is served by goserve. Change the hash to trigger client-side routing.</p>
     </section>
 
-    <h2>Email quota</h2>
-    <pre id="quota">loading…</pre>
+    <h2>Gateway: public route</h2>
+    <button id="ping">GET /api/public/ping</button>
+    <pre id="ping-result"></pre>
 
-    <h2>Send an email</h2>
-    <form id="mail-form">
-      <label>To <input type="email" name="to" required placeholder="you@example.com" /></label>
-      <label>Subject <input type="text" name="subject" required placeholder="Hello" /></label>
-      <label>Message <textarea name="body" rows="3" required></textarea></label>
-      <button type="submit">Send</button>
+    <h2>Gateway: protected route (token passthrough)</h2>
+    <form id="order-form">
+      <label>Bearer token <input type="text" name="token" placeholder="dev-token" /></label>
+      <label>Item <input type="text" name="item" required placeholder="rebar" /></label>
+      <label>Quantity <input type="number" name="quantity" min="1" value="1" required /></label>
+      <button type="submit">POST /api/orders</button>
     </form>
-    <pre id="result"></pre>
+    <pre id="order-result"></pre>
   </main>
   <script src="/assets/app.js"></script>
 </body>

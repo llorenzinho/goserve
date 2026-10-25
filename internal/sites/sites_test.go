@@ -1,10 +1,16 @@
 package sites
 
 import (
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"goserve/internal/config"
 )
@@ -19,21 +25,23 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>spa</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	spa := config.SPAConfig{
 		Mode:          config.SPAModeLocal,
 		IndexDocument: "index.html",
-		Local:         config.LocalConfig{Dir: t.TempDir()},
+		Local:         config.LocalConfig{Dir: dir},
 	}
-	emailCfg := config.NotifyConfig{Channel: config.NotifyChannelLog}
 	usage := config.UsageConfig{
-		Strategy:                config.UsageStrategyIP,
-		MaxSendsPerWindow:       10,
-		MaxRecipientsPerRequest: 20,
-		Window:                  time.Hour,
-		CookieName:              "gs_id",
-		CookieSecret:            "test-secret",
+		Strategy:             config.UsageStrategyIP,
+		MaxRequestsPerWindow: 10,
+		Window:               time.Hour,
+		CookieName:           "gs_id",
+		CookieSecret:         "test-secret",
 	}
-	return config.Config{SPA: spa, Notify: emailCfg, Usage: usage}
+	return config.Config{SPA: spa, Usage: usage}
 }
 
 func TestBuildFallbackMatchesAnyHost(t *testing.T) {
@@ -54,8 +62,8 @@ func TestBuildFallbackMatchesAnyHost(t *testing.T) {
 func TestBuildSitesResolveAndRejectUnknown(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Sites = []config.SiteConfig{
-		{Host: "dge.ferroeacciaio.it", SPA: cfg.SPA, Notify: cfg.Notify},
-		{Host: "b.example.com", SPA: cfg.SPA, Notify: cfg.Notify},
+		{Host: "dge.ferroeacciaio.it", SPA: cfg.SPA},
+		{Host: "b.example.com", SPA: cfg.SPA},
 	}
 	reg, err := Build(cfg, testLogger())
 	if err != nil {
@@ -75,38 +83,84 @@ func TestBuildSitesResolveAndRejectUnknown(t *testing.T) {
 }
 
 func TestSiteEffectiveUsage(t *testing.T) {
-	cfg := testConfig(t)
-	cfg.Sites = []config.SiteConfig{
-		{
-			Host:   "dge.ferroeacciaio.it",
-			SPA:    cfg.SPA,
-			Notify: cfg.Notify,
-			Usage: config.SiteUsageConfig{
-				MaxSendsPerWindow:       5,
-				MaxRecipientsPerRequest: 3,
-				Window:                  30 * time.Minute,
-			},
-		},
+	global := testConfig(t).Usage
+	got := effectiveUsage(global, config.SiteUsageConfig{
+		MaxRequestsPerWindow: 5,
+		Window:               30 * time.Minute,
+		ClientIPSource:       config.ClientIPSourceXFF,
+	})
+	if got.MaxRequestsPerWindow != 5 || got.Window != 30*time.Minute || got.ClientIPSource != config.ClientIPSourceXFF {
+		t.Errorf("effective usage = %+v", got)
 	}
+	if got.CookieSecret != global.CookieSecret || got.Strategy != global.Strategy {
+		t.Errorf("identity settings must stay global: %+v", got)
+	}
+	if same := effectiveUsage(global, config.SiteUsageConfig{}); same.MaxRequestsPerWindow != 10 || same.Window != time.Hour {
+		t.Errorf("zero overrides changed usage: %+v", same)
+	}
+}
+
+func TestSiteEngineRoutesGatewayAndFallsBackToSPA(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "upstream "+r.URL.Path) //nolint:gosec // test upstream echoes the path
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(t)
+	cfg.Sites = []config.SiteConfig{{
+		Host: "dge.ferroeacciaio.it",
+		SPA:  cfg.SPA,
+		Gateway: config.GatewayConfig{Routes: []config.RouteConfig{{
+			Prefix:      "/api/orders",
+			Upstream:    upstream.URL,
+			StripPrefix: true,
+			Methods:     []string{http.MethodGet},
+		}}},
+	}}
 	reg, err := Build(cfg, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = reg.Close() }()
+	if reg.Routes() != 1 {
+		t.Errorf("Routes() = %d, want 1", reg.Routes())
+	}
 
-	site := reg.Resolve("dge.ferroeacciaio.it")
-	if site == nil {
-		t.Fatal("site not resolved")
+	root := gin.New()
+	root.NoRoute(reg.Dispatch(testLogger()))
+
+	do := func(method, host, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		return rec
 	}
-	res, err := site.Limiter.Usage(t.Context(), httptest.NewRequest("GET", "/", nil))
-	if err != nil {
-		t.Fatal(err)
+
+	if rec := do(http.MethodGet, "dge.ferroeacciaio.it", "/api/orders/42"); rec.Code != http.StatusOK || rec.Body.String() != "upstream /42" {
+		t.Errorf("gateway route: status=%d body=%q", rec.Code, rec.Body.String())
 	}
-	if res.Limit != 5 || res.Window != 30*time.Minute {
-		t.Errorf("site usage = limit %d window %s, want 5/30m0s", res.Limit, res.Window)
+	if rec := do(http.MethodDelete, "dge.ferroeacciaio.it", "/api/orders/42"); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("disallowed method status = %d, want 405", rec.Code)
 	}
-	if site.Limiter.MaxRecipientsPerRequest() != 3 {
-		t.Errorf("max recipients = %d, want 3", site.Limiter.MaxRecipientsPerRequest())
+	if rec := do(http.MethodGet, "dge.ferroeacciaio.it", "/dashboard"); rec.Code != http.StatusOK || rec.Body.String() != "<html>spa</html>" {
+		t.Errorf("spa fallback: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "unknown.example.com", "/"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown host status = %d, want 404", rec.Code)
+	}
+}
+
+func TestBuildFailsOnInvalidGatewayRoute(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Gateway = config.GatewayConfig{Routes: []config.RouteConfig{{
+		Prefix:   "/api",
+		Upstream: "ftp://files.internal",
+		Methods:  []string{http.MethodGet},
+	}}}
+	if _, err := Build(cfg, testLogger()); err == nil {
+		t.Fatal("Build() succeeded with a non-http upstream")
 	}
 }
 

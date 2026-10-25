@@ -7,20 +7,23 @@ import (
 	"goserve-deploy/config"
 )
 
-func TestRenderAppConfigInjectsSecrets(t *testing.T) {
+func TestRenderAppConfigSites(t *testing.T) {
 	cfg := config.Config{
-		Secrets: config.SecretsConfig{CookieSecret: "ck", ResendAPIKey: "rk"},
-		Usage:   config.UsageConfig{ClientIPSource: config.ClientIPSourceXFF},
+		Secrets: config.SecretsConfig{CookieSecret: "ck"},
+		Usage:   config.UsageConfig{Strategy: "ip-and-cookie", ClientIPSource: config.ClientIPSourceXFF},
+		Gateway: map[string]any{"routes": []any{map[string]any{"prefix": "/ignored"}}},
 		Sites: []map[string]any{
 			{
-				"host": "dge.ferroeacciaio.it",
-				"spa":  map[string]any{"mode": "gcs", "gcs": map[string]any{"bucket": "test"}},
-				"notify": map[string]any{
-					"channel": "email",
-					"email": map[string]any{
-						"adapter": "resend",
-						"from":    "dge <no-reply@dge.ferroeacciaio.it>",
-					},
+				"host":   "dge.ferroeacciaio.it",
+				"domain": map[string]any{"enabled": true},
+				"spa":    map[string]any{"mode": "gcs", "gcs": map[string]any{"bucket": "test"}},
+				"gateway": map[string]any{
+					"routes": []any{map[string]any{
+						"prefix":   "/api/orders",
+						"upstream": "https://orders.internal",
+						"methods":  []any{"GET"},
+						"auth":     map[string]any{"required": true},
+					}},
 				},
 			},
 		},
@@ -32,40 +35,41 @@ func TestRenderAppConfigInjectsSecrets(t *testing.T) {
 	for _, want := range []string{
 		"host: dge.ferroeacciaio.it",
 		"bucket: test",
-		"api_key: rk",
+		"prefix: /api/orders",
+		"required: true",
 		"cookie_secret: ck",
 		"strategy: ip-and-cookie",
+		"client_ip_source: x_forwarded_for",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered config missing %q:\n%s", want, out)
 		}
 	}
-	// Rendering must not mutate the loaded config.
-	notify := cfg.Sites[0]["notify"].(map[string]any)
-	email := notify["email"].(map[string]any)
-	if _, ok := email["resend"]; ok {
-		t.Errorf("input site mutated by render: %+v", email)
+	if strings.Contains(out, "/ignored") {
+		t.Errorf("single-site gateway rendered in sites mode:\n%s", out)
+	}
+	if strings.Contains(out, "domain:") {
+		t.Errorf("deploy-only domain key rendered into the app config:\n%s", out)
+	}
+	if _, ok := cfg.Sites[0]["domain"]; !ok {
+		t.Error("render mutated the input site")
 	}
 }
 
-func TestRenderAppConfigTelegram(t *testing.T) {
+func TestRenderAppConfigSingleSiteGateway(t *testing.T) {
 	cfg := config.Config{
-		Secrets: config.SecretsConfig{CookieSecret: "ck", TelegramBotToken: "bot123"},
-		Usage:   config.UsageConfig{ClientIPSource: config.ClientIPSourceXFF},
-		Sites: []map[string]any{
-			{
-				"host":   "dge.ferroeacciaio.it",
-				"spa":    map[string]any{"mode": "gcs", "gcs": map[string]any{"bucket": "test"}},
-				"notify": map[string]any{"channel": "telegram", "telegram": map[string]any{"chat_ids": []string{"-100"}}},
-			},
-		},
+		Usage:   config.UsageConfig{Strategy: "ip", ClientIPSource: config.ClientIPSourceXFF},
+		Gateway: map[string]any{"routes": []any{map[string]any{"prefix": "/api/public"}}},
 	}
 	out, err := renderAppConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "bot_token: bot123") {
-		t.Errorf("rendered config missing telegram token:\n%s", out)
+	if !strings.Contains(out, "prefix: /api/public") || strings.Contains(out, "sites:") {
+		t.Errorf("rendered config:\n%s", out)
+	}
+	if strings.Contains(out, "cookie_secret") {
+		t.Errorf("empty cookie secret rendered:\n%s", out)
 	}
 }
 
@@ -82,15 +86,18 @@ func TestSiteBuckets(t *testing.T) {
 	}
 }
 
-func TestSiteHosts(t *testing.T) {
+func TestMappedHosts(t *testing.T) {
+	on := map[string]any{"enabled": true}
 	cfg := config.Config{Sites: []map[string]any{
-		{"host": "a.example.com"},
+		{"host": "a.example.com", "domain": on},
 		{"host": "b.example.com"},
-		{"spa": map[string]any{"mode": "proxy"}},
+		{"host": "c.example.com", "domain": map[string]any{"enabled": false}},
+		{"host": "d.example.com", "domain": on},
+		{"domain": on, "spa": map[string]any{"mode": "proxy"}},
 	}}
-	got := siteHosts(cfg)
-	if len(got) != 2 || got[0] != "a.example.com" || got[1] != "b.example.com" {
-		t.Errorf("siteHosts = %v, want [a.example.com b.example.com]", got)
+	got := mappedHosts(cfg)
+	if len(got) != 2 || got[0] != "a.example.com" || got[1] != "d.example.com" {
+		t.Errorf("mappedHosts = %v, want [a.example.com d.example.com]", got)
 	}
 }
 

@@ -26,7 +26,7 @@ git tag v1.2.3 && git push origin v1.2.3
 
 When the deployment config lists `sites`, goserve acts as a **multi-tenant
 origin**: each hostname serves its own frontend from its own GCS bucket, with
-its own notification channel and its own rate-limit budget. Requests are routed
+its own gateway routes (and CORS policy) and its own rate-limit budget. Requests are routed
 by the `Host` header; unknown hosts get `404`.
 
 ```yaml
@@ -37,33 +37,42 @@ sites:
       gcs:
         bucket: cdn-webapps-rto103ls-data
         prefix: dge-ferro-e-acciaio/latest/   # versioned SPA path in the bucket
-    notify:
-      channel: email                          # log | email | telegram | whatsapp
-      email:
-        adapter: resend
-        from: "dge <no-reply@dge.ferroeacciaio.it>"
+    gateway:
+      routes:
+        - prefix: /api/orders
+          upstream: https://orders-xyz-ew.a.run.app/v1
+          strip_prefix: true
+          methods: [GET, POST]
+          auth: { required: true }    # bearer token passed through to the upstream
     usage:
-      max_sends_per_window: 50
-      max_recipients_per_request: 10
-      window: 1h
+      max_requests_per_window: 120
+      window: 1m
 ```
 
 In this mode Pulumi renders the sites into the **app config**, stores it in
 Secret Manager and mounts it into the container at
 `/app/config/config.yaml` (`GOSERVE_CONFIG`). The buckets must already exist —
 Pulumi only grants `storage.objectViewer` to the service account (it never
-creates or seeds buckets in multi-site mode). Each site's channel secret (Resend
-API key, Telegram bot token or WhatsApp token) is injected into the rendered
-config from the `secrets` block.
+creates or seeds buckets in multi-site mode). The gateway holds no upstream
+credentials: the client's `Authorization` header is passed through and each
+upstream validates it.
 
-**DNS**: the service routes on the `Host` header. Set `domains.enabled: true`
-and Pulumi creates one **Cloud Run domain mapping** per site host, giving each
-hostname a Google-managed TLS certificate:
+**DNS**: the service routes on the `Host` header. Domain mappings are chosen
+**per site**: set `domain.enabled: true` on a site and Pulumi creates a **Cloud
+Run domain mapping** for its host, with a Google-managed TLS certificate. Sites
+without it get no mapping (e.g. hosts fronted by Cloudflare or another proxy).
+`domain` is a deploy-only key: it is stripped from the rendered app config.
 
 ```yaml
-domains:
-  enabled: true
+sites:
+  - host: dge.devskit.net
+    domain:
+      enabled: true      # Cloud Run domain mapping for this host
+  - host: shop.example.com   # no mapping: DNS/proxy handled elsewhere
 ```
+
+The old global `domains:` block is rejected at load time with a hint to move
+it onto the sites.
 
 The mapping requires the domain to be **verified** for the project (Search
 Console). Pulumi does **not** touch Cloud DNS — after `pulumi up` read the
@@ -194,7 +203,7 @@ environment variables (see [Manual deploy](#manual-deploy-the-normal-path)).
 
 ```sh
 cp deploy/configs/example.yaml deploy/configs/my-project.yaml
-$EDITOR deploy/configs/my-project.yaml   # project, region, service.name, notify.email.from, ...
+$EDITOR deploy/configs/my-project.yaml   # project, region, service.name, sites/gateway, ...
 git add deploy/configs/my-project.yaml && git commit && git push
 ```
 
@@ -226,8 +235,9 @@ All keys are validated with go-playground/validator and laid over with
 | `project` | GCP project id | — (required) | |
 | `region` | GCP region | — (required) | |
 | `image.ref` | full Artifact Registry image reference (e.g. `…/goserve@sha256:…`) | — (required) | |
-| `sites` | list of tenant sites (`host` + `spa`/`notify`/`usage`) — multi-site mode | `[]` | |
-| `domains.enabled` | create one Cloud Run domain mapping per site host (TLS via Google-managed cert); DNS applied by hand | `false` | |
+| `sites` | list of tenant sites (`host` + `spa`/`gateway`/`usage`) — multi-site mode | `[]` | |
+| `gateway` | single-site gateway block (`cors` + `routes`), rendered into a mounted config file | `{}` | |
+| `sites[].domain.enabled` | create a Cloud Run domain mapping for that site's host (TLS via Google-managed cert); DNS applied by hand | `false` | |
 | `service.name` | Cloud Run service name `[a-z][-a-z0-9]*` | `goserve` | |
 | `service.min_instances` | min instances — **`0` = scale to zero, no idle cost** | `0` | |
 | `service.max_instances` | max instances (≥ min) | `5` | |
@@ -240,19 +250,14 @@ All keys are validated with go-playground/validator and laid over with
 | `spa.bucket` | existing bucket to use (empty = create + seed, single-site only) | `""` | |
 | `spa.seed_dir` | directory uploaded into a created bucket | `../dev/sample-spa` | |
 | `spa.proxy_url` | required when `spa.mode = proxy` (single-site) | `""` | |
-| `notify.channel` | `log` \| `email` (single-site mode) | `email` | |
-| `notify.email.adapter` | `resend` \| `smtp` \| `log` (single-site email) | `resend` | |
-| `notify.email.from` | sender address (single-site email channel) | `""` | |
+| `usage.strategy` | `ip` \| `cookie` \| `ip-and-cookie` | `ip` | |
 | `usage.client_ip_source` | `remote` \| `x_forwarded_for` | `x_forwarded_for` | |
-| `secrets.cookie_secret` | rate-limit cookie signing secret | — (required) | ✔ |
-| `secrets.resend_api_key` | required when any site uses `resend` | `""` | ✔ |
-| `secrets.telegram_bot_token` | required when any site uses `telegram` | `""` | ✔ |
-| `secrets.whatsapp_token` | required when any site uses `whatsapp` | `""` | ✔ |
+| `secrets.cookie_secret` | rate-limit cookie signing secret (cookie strategies only) | `""` | ✔ |
 
-Secrets go into **Secret Manager** and are injected into Cloud Run as
-`GOSERVE_USAGE_COOKIE_SECRET` / `GOSERVE_NOTIFY_EMAIL_RESEND_API_KEY` through
-`secretKeyRef` (version `latest`, so rotation does not need a redeploy) in
-single-site mode; in multi-site mode they are baked into the mounted config.
+Secrets go into **Secret Manager**. The cookie secret (cookie strategies only)
+is injected as `GOSERVE_USAGE_COOKIE_SECRET` through `secretKeyRef` (version
+`latest`, so rotation does not need a redeploy) in single-site mode, and baked
+into the mounted config otherwise.
 
 ## Manual deploy (the normal path)
 
@@ -271,8 +276,7 @@ pulumi stack init prod                                   # first time only
 
 export GOSERVE_DEPLOY_CONFIG=configs/prod.yaml
 export GOSERVE_DEPLOY_IMAGE_REF="europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools@sha256:<digest>"  # optional override
-export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"
-export GOSERVE_DEPLOY_SECRETS_RESEND_API_KEY="re_..."
+export GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET="$(openssl rand -hex 32)"   # cookie strategies only
 
 pulumi up -s prod --yes
 pulumi stack output url -s prod
@@ -302,7 +306,7 @@ docker push europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools
 - GCS bucket (created + seeded when `spa.bucket` is empty) with `objectViewer`
 - Cloud Run v2 service: digest-pinned image, port 8080, `GOSERVE_*` env,
   `min_instances = 0` (scale to zero), `INGRESS_TRAFFIC_ALL`
-- Cloud Run domain mapping per site host when `domains.enabled = true` (the
+- Cloud Run domain mapping for each site with `domain.enabled = true` (the
   required DNS records are exported as `dns_records`)
 - `roles/run.invoker` for `allUsers` when `service.public = true`
 

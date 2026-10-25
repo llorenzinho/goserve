@@ -11,18 +11,9 @@ import (
 // Load uses a fresh viper instance per call, so env vars can be pointed at the
 // test via t.Setenv without cross-test contamination.
 func TestLoadDefaults(t *testing.T) {
-	// The default strategy is ip-and-cookie, which requires a cookie secret
-	// (fail-fast). Tests opt into one explicitly.
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
-	}
-	if cfg.Notify.Channel != NotifyChannelLog {
-		t.Errorf("default channel = %q, want %q", cfg.Notify.Channel, NotifyChannelLog)
-	}
-	if cfg.Notify.Email.Adapter != EmailAdapterLog {
-		t.Errorf("default email adapter = %q, want %q", cfg.Notify.Email.Adapter, EmailAdapterLog)
 	}
 	if cfg.SPA.Mode != SPAModeLocal {
 		t.Errorf("default spa mode = %q, want %q", cfg.SPA.Mode, SPAModeLocal)
@@ -30,53 +21,46 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Server.Port != 8080 {
 		t.Errorf("default port = %d, want 8080", cfg.Server.Port)
 	}
-	if cfg.Usage.MaxSendsPerWindow != 5 {
-		t.Errorf("default max sends = %d, want 5", cfg.Usage.MaxSendsPerWindow)
+	if cfg.Usage.MaxRequestsPerWindow != 300 {
+		t.Errorf("default max requests = %d, want 300", cfg.Usage.MaxRequestsPerWindow)
 	}
-	if cfg.Usage.Window != time.Hour {
-		t.Errorf("default window = %s, want 1h", cfg.Usage.Window)
+	if cfg.Usage.Window != time.Minute {
+		t.Errorf("default window = %s, want 1m", cfg.Usage.Window)
 	}
-	if cfg.Usage.Strategy != UsageStrategyIPAndCookie {
-		t.Errorf("default strategy = %q, want ip-and-cookie", cfg.Usage.Strategy)
+	if cfg.Usage.Strategy != UsageStrategyIP {
+		t.Errorf("default strategy = %q, want ip", cfg.Usage.Strategy)
 	}
-	if cfg.Usage.MaxRecipientsPerRequest != 10 {
-		t.Errorf("default max recipients per request = %d, want 10", cfg.Usage.MaxRecipientsPerRequest)
+	if len(cfg.Gateway.Routes) != 0 {
+		t.Errorf("default routes = %+v, want none", cfg.Gateway.Routes)
+	}
+	if cfg.Security.FrameOptions != "DENY" || cfg.Security.HSTSMaxAge != 8760*time.Hour {
+		t.Errorf("default security = %+v", cfg.Security)
+	}
+	if cfg.Gateway.CORS.MaxAge != 12*time.Hour || len(cfg.Gateway.CORS.AllowHeaders) == 0 {
+		t.Errorf("default cors = %+v", cfg.Gateway.CORS)
 	}
 }
 
 func TestLoadEnvOverrides(t *testing.T) {
-	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
-	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "smtp")
-	t.Setenv("GOSERVE_NOTIFY_EMAIL_SMTP_HOST", "mailpit")
-	t.Setenv("GOSERVE_NOTIFY_EMAIL_SMTP_PORT", "2525")
+	t.Setenv("GOSERVE_SECURITY_FRAME_OPTIONS", "SAMEORIGIN")
 	t.Setenv("GOSERVE_SPA_MODE", "s3")
 	t.Setenv("GOSERVE_SPA_S3_BUCKET", "spa-assets")
-	t.Setenv("GOSERVE_USAGE_MAX_SENDS_PER_WINDOW", "12")
+	t.Setenv("GOSERVE_USAGE_MAX_REQUESTS_PER_WINDOW", "12")
 	t.Setenv("GOSERVE_USAGE_WINDOW", "5m")
 	t.Setenv("GOSERVE_USAGE_COOKIE_SECURE", "false")
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	if cfg.Notify.Channel != NotifyChannelEmail {
-		t.Errorf("channel = %q, want email", cfg.Notify.Channel)
-	}
-	if cfg.Notify.Email.Adapter != EmailAdapterSMTP {
-		t.Errorf("adapter = %q, want smtp", cfg.Notify.Email.Adapter)
-	}
-	if cfg.Notify.Email.SMTP.Host != "mailpit" {
-		t.Errorf("smtp host = %q, want mailpit", cfg.Notify.Email.SMTP.Host)
-	}
-	if cfg.Notify.Email.SMTP.Port != 2525 {
-		t.Errorf("smtp port = %d, want 2525", cfg.Notify.Email.SMTP.Port)
+	if cfg.Security.FrameOptions != "SAMEORIGIN" {
+		t.Errorf("frame options = %q, want SAMEORIGIN", cfg.Security.FrameOptions)
 	}
 	if cfg.SPA.Mode != SPAModeS3 || cfg.SPA.S3.Bucket != "spa-assets" {
 		t.Errorf("spa = %+v, want s3/spa-assets", cfg.SPA)
 	}
-	if cfg.Usage.MaxSendsPerWindow != 12 {
-		t.Errorf("max sends = %d, want 12", cfg.Usage.MaxSendsPerWindow)
+	if cfg.Usage.MaxRequestsPerWindow != 12 {
+		t.Errorf("max requests = %d, want 12", cfg.Usage.MaxRequestsPerWindow)
 	}
 	if cfg.Usage.Window != 5*time.Minute {
 		t.Errorf("window = %s, want 5m", cfg.Usage.Window)
@@ -86,21 +70,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 }
 
-func TestLoadInvalidAdapter(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
-	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "smoke-signals")
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() succeeded, want error for unknown adapter")
-	}
-	if !strings.Contains(err.Error(), "unknown email.adapter") {
-		t.Errorf("error = %q, want mention of unknown adapter", err)
-	}
-}
-
 func TestLoadS3WithoutBucketFails(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_SPA_MODE", "s3")
 	_, err := Load()
 	if err == nil {
@@ -109,7 +79,6 @@ func TestLoadS3WithoutBucketFails(t *testing.T) {
 }
 
 func TestLoadProxyMode(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_SPA_MODE", "proxy")
 	t.Setenv("GOSERVE_SPA_PROXY_URL", "https://app.example.com")
 	cfg, err := Load()
@@ -122,7 +91,6 @@ func TestLoadProxyMode(t *testing.T) {
 }
 
 func TestLoadProxyInvalidURL(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_SPA_MODE", "proxy")
 	t.Setenv("GOSERVE_SPA_PROXY_URL", "not a url")
 	_, err := Load()
@@ -135,7 +103,6 @@ func TestLoadProxyInvalidURL(t *testing.T) {
 }
 
 func TestLoadProxyEmptyURL(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_SPA_MODE", "proxy")
 	_, err := Load()
 	if err == nil {
@@ -146,46 +113,9 @@ func TestLoadProxyEmptyURL(t *testing.T) {
 	}
 }
 
-func TestLoadResendRequiresAPIKey(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "email")
-	t.Setenv("GOSERVE_NOTIFY_EMAIL_ADAPTER", "resend")
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() succeeded, want error when resend api key missing")
-	}
-	if !strings.Contains(err.Error(), "email.resend.api_key is required") {
-		t.Errorf("error = %q, want resend api key required message", err)
-	}
-}
-
-func TestLoadTelegramRequiresToken(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "telegram")
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() succeeded, want error when telegram bot_token missing")
-	}
-	if !strings.Contains(err.Error(), "telegram.bot_token is required") {
-		t.Errorf("error = %q, want telegram token message", err)
-	}
-}
-
-func TestLoadWhatsAppRequiresToken(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_NOTIFY_CHANNEL", "whatsapp")
-	t.Setenv("GOSERVE_NOTIFY_WHATSAPP_PHONE_NUMBER_ID", "123")
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() succeeded, want error when whatsapp token missing")
-	}
-	if !strings.Contains(err.Error(), "whatsapp.token is required") {
-		t.Errorf("error = %q, want whatsapp token message", err)
-	}
-}
-
 func TestLoadCookieStrategyRequiresSecret(t *testing.T) {
-	// Default strategy is ip-and-cookie; without a secret Load must fail fast.
+	// Cookie strategies require a secret; without one Load must fail fast.
+	t.Setenv("GOSERVE_USAGE_STRATEGY", "ip-and-cookie")
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load() succeeded without a cookie secret under ip-and-cookie")
@@ -203,7 +133,6 @@ func TestLoadCookieStrategyRequiresSecret(t *testing.T) {
 
 func TestLoadUnknownStrategyFails(t *testing.T) {
 	t.Setenv("GOSERVE_USAGE_STRATEGY", "carrier-pigeon")
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load() succeeded with an unknown strategy")
@@ -214,7 +143,6 @@ func TestLoadUnknownStrategyFails(t *testing.T) {
 }
 
 func TestLoadInvalidTrustedProxyFails(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_USAGE_TRUSTED_PROXIES", "10.0.0.0/8,not-an-ip")
 	_, err := Load()
 	if err == nil {
@@ -226,7 +154,6 @@ func TestLoadInvalidTrustedProxyFails(t *testing.T) {
 }
 
 func TestLoadValidTrustedProxies(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_USAGE_TRUSTED_PROXIES", "10.0.0.0/8,203.0.113.4")
 	cfg, err := Load()
 	if err != nil {
@@ -237,18 +164,19 @@ func TestLoadValidTrustedProxies(t *testing.T) {
 	}
 }
 
-func TestLoadZeroMaxRecipientsFails(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
-	t.Setenv("GOSERVE_USAGE_MAX_RECIPIENTS_PER_REQUEST", "0")
+func TestLoadZeroMaxRequestsFails(t *testing.T) {
+	t.Setenv("GOSERVE_USAGE_MAX_REQUESTS_PER_WINDOW", "0")
 	_, err := Load()
 	if err == nil {
-		t.Fatal("Load() succeeded with max_recipients_per_request = 0")
+		t.Fatal("Load() succeeded with max_requests_per_window = 0")
+	}
+	if !strings.Contains(err.Error(), "usage.max_requests_per_window must be positive") {
+		t.Errorf("error = %q", err)
 	}
 }
 
 func TestCloudRunPortEnv(t *testing.T) {
 	// Cloud Run injects PORT; without an explicit GOSERVE_SERVER_PORT it wins.
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("PORT", "9090")
 	cfg, err := Load()
 	if err != nil {
@@ -260,7 +188,6 @@ func TestCloudRunPortEnv(t *testing.T) {
 }
 
 func TestPortEnvDoesNotOverrideExplicitConfig(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("PORT", "9090")
 	t.Setenv("GOSERVE_SERVER_PORT", "8081")
 	cfg, err := Load()
@@ -273,7 +200,6 @@ func TestPortEnvDoesNotOverrideExplicitConfig(t *testing.T) {
 }
 
 func TestLoadInvalidClientIPSourceFails(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_USAGE_CLIENT_IP_SOURCE", "tcp")
 	_, err := Load()
 	if err == nil {
@@ -295,7 +221,6 @@ func writeConfigFile(t *testing.T, body string) string {
 }
 
 func TestLoadSites(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
 sites:
   - host: dge.ferroeacciaio.it
@@ -303,16 +228,26 @@ sites:
       mode: gcs
       gcs:
         bucket: test
-    notify:
-      channel: email
-      email:
-        adapter: resend
-        from: "dge <no-reply@dge.ferroeacciaio.it>"
-        resend:
-          api_key: re_123
+    gateway:
+      cors:
+        allow_origins: ["https://dge.ferroeacciaio.it"]
+        allow_credentials: true
+      routes:
+        - prefix: /api/orders
+          upstream: https://orders.internal.example.com/v1
+          strip_prefix: true
+          methods: [GET, POST]
+          timeout: 5s
+          auth:
+            required: true
+          rate_limit:
+            enabled: true
+            max_requests_per_window: 20
+        - prefix: /api/public
+          upstream: http://catalog.internal:8080
+          methods: [GET]
     usage:
-      max_sends_per_window: 50
-      max_recipients_per_request: 10
+      max_requests_per_window: 50
       window: 30m
 `))
 	cfg, err := Load()
@@ -329,24 +264,36 @@ sites:
 	if site.SPA.Mode != SPAModeGCS || site.SPA.GCS.Bucket != "test" {
 		t.Errorf("spa = %+v", site.SPA)
 	}
-	if site.Notify.Channel != NotifyChannelEmail {
-		t.Errorf("channel = %q", site.Notify.Channel)
-	}
-	if site.Notify.Email.From != "dge <no-reply@dge.ferroeacciaio.it>" || site.Notify.Email.Resend.APIKey != "re_123" {
-		t.Errorf("email = %+v", site.Notify.Email)
-	}
-	if site.Usage.MaxSendsPerWindow != 50 || site.Usage.MaxRecipientsPerRequest != 10 || site.Usage.Window != 30*time.Minute {
+	if site.Usage.MaxRequestsPerWindow != 50 || site.Usage.Window != 30*time.Minute {
 		t.Errorf("usage = %+v", site.Usage)
+	}
+	if got := site.Gateway.CORS; len(got.AllowOrigins) != 1 || !got.AllowCredentials {
+		t.Errorf("cors = %+v", got)
+	}
+	if len(site.Gateway.Routes) != 2 {
+		t.Fatalf("routes = %+v, want 2", site.Gateway.Routes)
+	}
+	r := site.Gateway.Routes[0]
+	if r.Prefix != "/api/orders" || r.Upstream != "https://orders.internal.example.com/v1" || !r.StripPrefix ||
+		len(r.Methods) != 2 || r.Timeout != 5*time.Second {
+		t.Errorf("route = %+v", r)
+	}
+	if !r.Auth.Required {
+		t.Errorf("auth = %+v", r.Auth)
+	}
+	if !r.RateLimit.Enabled || r.RateLimit.MaxRequestsPerWindow != 20 {
+		t.Errorf("rate limit = %+v", r.RateLimit)
+	}
+	if pub := site.Gateway.Routes[1]; pub.Auth.Required {
+		t.Errorf("public route auth = %+v", pub.Auth)
 	}
 }
 
 func TestLoadSitesInvalidHostname(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
 sites:
   - host: "Not-A-Host!"
     spa: { mode: local, local: { dir: dev } }
-    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -358,15 +305,12 @@ sites:
 }
 
 func TestLoadSitesDuplicateHost(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
 sites:
   - host: dge.ferroeacciaio.it
     spa: { mode: local, local: { dir: dev } }
-    notify: { channel: log }
   - host: dge.ferroeacciaio.it
     spa: { mode: local, local: { dir: dev } }
-    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -378,12 +322,10 @@ sites:
 }
 
 func TestLoadSitesGCSRequiresBucket(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
 	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
 sites:
   - host: dge.ferroeacciaio.it
     spa: { mode: gcs }
-    notify: { channel: log }
 `))
 	_, err := Load()
 	if err == nil {
@@ -394,19 +336,108 @@ sites:
 	}
 }
 
-func TestLoadSitesResendRequiresKey(t *testing.T) {
-	t.Setenv("GOSERVE_USAGE_COOKIE_SECRET", "test-secret")
+func TestLoadGatewayValidation(t *testing.T) {
+	tt := []struct {
+		name   string
+		routes string
+		cors   string
+		want   string
+	}{
+		{
+			name:   "nested prefixes",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET]}, {prefix: /api/orders, upstream: http://b, methods: [GET]}]",
+			want:   "gateway.routes[1]: route prefix \"/api/orders\" is nested with \"/api\"",
+		},
+		{
+			name:   "duplicate prefixes",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET]}, {prefix: /api, upstream: http://b, methods: [GET]}]",
+			want:   "duplicate route prefix",
+		},
+		{
+			name:   "invalid prefix",
+			routes: "[{prefix: /api/, upstream: http://a, methods: [GET]}]",
+			want:   "gateway.routes[0]: prefix \"/api/\" must start",
+		},
+		{
+			name:   "reserved prefix",
+			routes: "[{prefix: /healthz, upstream: http://a, methods: [GET]}]",
+			want:   "reserved /healthz",
+		},
+		{
+			name:   "relative upstream",
+			routes: "[{prefix: /api, upstream: orders.internal, methods: [GET]}]",
+			want:   "upstream must be an absolute http(s) URL",
+		},
+		{
+			name:   "missing methods",
+			routes: "[{prefix: /api, upstream: http://a}]",
+			want:   "methods is required",
+		},
+		{
+			name:   "unsupported method",
+			routes: "[{prefix: /api, upstream: http://a, methods: [get]}]",
+			want:   "unsupported method \"get\"",
+		},
+		{
+			name: "wildcard origin with credentials",
+			cors: "{allow_origins: [\"*\"], allow_credentials: true}",
+			want: "cannot be combined with allow_credentials",
+		},
+		{
+			name: "invalid origin",
+			cors: "{allow_origins: [\"https://app.example.com/path\"]}",
+			want: "invalid CORS origin",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "gateway:\n"
+			if tc.routes != "" {
+				body += "  routes: " + tc.routes + "\n"
+			}
+			if tc.cors != "" {
+				body += "  cors: " + tc.cors + "\n"
+			}
+			t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, body))
+			_, err := Load()
+			if err == nil {
+				t.Fatal("Load() succeeded, want a validation error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadSiteGatewayValidationNamesTheSite(t *testing.T) {
 	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
 sites:
   - host: dge.ferroeacciaio.it
-    spa: { mode: gcs, gcs: { bucket: test } }
-    notify: { channel: email, email: { adapter: resend, from: "a@b.c" } }
+    spa: { mode: local, local: { dir: dev } }
+    gateway:
+      routes:
+        - { prefix: /api, upstream: "not a url", methods: [GET] }
 `))
 	_, err := Load()
 	if err == nil {
-		t.Fatal("Load() succeeded with a resend site without an api key")
+		t.Fatal("Load() succeeded with an invalid site route")
 	}
-	if !strings.Contains(err.Error(), "resend.api_key") {
-		t.Errorf("error = %q, want resend api key message", err)
+	if !strings.Contains(err.Error(), "sites[0].gateway.routes[0]") {
+		t.Errorf("error = %q, want the site route location", err)
+	}
+}
+
+// TestCommittedConfigsLoad keeps config/config.yaml and config/dev.yaml valid.
+func TestCommittedConfigsLoad(t *testing.T) {
+	paths, err := filepath.Glob("../../config/*.yaml")
+	if err != nil || len(paths) < 2 {
+		t.Fatalf("committed configs not found: %v %v", paths, err)
+	}
+	for _, p := range paths {
+		t.Setenv("GOSERVE_CONFIG", p)
+		if _, err := Load(); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }
