@@ -49,6 +49,12 @@ const (
 	// HealthPath is the liveness probe path; gateway routes cannot shadow it.
 	HealthPath = "/healthz"
 
+	// UpstreamAuthNone sends no gateway credential to the upstream (default).
+	UpstreamAuthNone = "none"
+	// UpstreamAuthGoogleIDToken authenticates the gateway to a Cloud Run
+	// upstream with a Google-signed ID token in X-Serverless-Authorization.
+	UpstreamAuthGoogleIDToken = "google_id_token"
+
 	// UsageStrategyIP rate-limits per client IP address (the strongest anchor).
 	UsageStrategyIP = "ip"
 	// UsageStrategyCookie rate-limits per signed cookie token only.
@@ -219,9 +225,23 @@ type RouteConfig struct {
 	MaxBodyBytes int64 `mapstructure:"max_body_bytes" validate:"gte=0"`
 	// ForwardCookies forwards the client's Cookie header upstream (the
 	// gateway's own identity cookie is always removed).
-	ForwardCookies bool                 `mapstructure:"forward_cookies"`
-	Auth           RouteAuthConfig      `mapstructure:"auth"`
-	RateLimit      RouteRateLimitConfig `mapstructure:"rate_limit"`
+	ForwardCookies bool                    `mapstructure:"forward_cookies"`
+	Auth           RouteAuthConfig         `mapstructure:"auth"`
+	UpstreamAuth   RouteUpstreamAuthConfig `mapstructure:"upstream_auth"`
+	RateLimit      RouteRateLimitConfig    `mapstructure:"rate_limit"`
+}
+
+// RouteUpstreamAuthConfig authenticates the gateway itself to the upstream,
+// e.g. a Cloud Run service that only admits listed invokers (roles/run.invoker).
+// It never replaces the client's credentials: the caller's Authorization header
+// is still forwarded unchanged, and the gateway's own token travels in
+// X-Serverless-Authorization, which Cloud Run verifies and strips.
+type RouteUpstreamAuthConfig struct {
+	// Mode is none (default) or google_id_token.
+	Mode string `mapstructure:"mode" validate:"omitempty,oneof=none google_id_token"`
+	// Audience of the ID token; defaults to the scheme and host of upstream
+	// (the Cloud Run service URL).
+	Audience string `mapstructure:"audience" validate:"omitempty,http_url"`
 }
 
 // RouteAuthConfig controls how a route treats client credentials. The
@@ -547,6 +567,9 @@ func humanizeGatewayError(fe validator.FieldError) error {
 	case "nested_prefix":
 		return fmt.Errorf("%s: route prefix %q is nested with %q (prefixes must not contain each other)", at, fe.Value(), fe.Param())
 	case "http_url":
+		if fe.Field() == "Audience" {
+			return fmt.Errorf("%s: upstream_auth.audience must be an absolute http(s) URL, got %q", at, fe.Value())
+		}
 		return fmt.Errorf("%s: upstream must be an absolute http(s) URL, got %q", at, fe.Value())
 	case "cors_origin":
 		return fmt.Errorf("%s: invalid CORS origin %q (use \"*\" or scheme://host[:port])", at, fe.Value())
@@ -562,6 +585,8 @@ func humanizeGatewayError(fe validator.FieldError) error {
 		return fmt.Errorf("%s: methods is required", at)
 	case "Prefix", "Upstream":
 		return fmt.Errorf("%s: %s is required", at, strings.ToLower(fe.Field()))
+	case "Mode":
+		return fmt.Errorf("%s: unknown upstream_auth.mode %q (supported: none, google_id_token)", at, fe.Value())
 	}
 	if strings.Contains(fe.StructNamespace(), ".Methods[") {
 		return fmt.Errorf("%s: unsupported method %q (supported: GET, HEAD, POST, PUT, PATCH, DELETE)", at, fe.Value())

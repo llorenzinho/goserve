@@ -19,6 +19,7 @@ import (
 	"slices"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/oauth2"
 
 	"goserve/internal/config"
 	"goserve/internal/limiter"
@@ -41,13 +42,20 @@ type Route struct {
 	upstream *url.URL
 	proxy    http.Handler
 	limiter  *limiter.Limiter
+	// idTokens authenticates the gateway to the upstream (upstream_auth);
+	// nil when the route sends no gateway credential.
+	idTokens oauth2.TokenSource
 }
 
 // Build validates the runtime requirements of every route (upstream URL) and
 // assembles the gateway. usage is the site's
 // effective usage configuration: it drives client identity and the default
 // budget of rate-limited routes.
-func Build(cfg config.GatewayConfig, usage config.UsageConfig, logger *slog.Logger) (*Gateway, error) {
+func Build(cfg config.GatewayConfig, usage config.UsageConfig, logger *slog.Logger, opts ...Option) (*Gateway, error) {
+	o := options{idTokens: defaultIDTokenSource}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	g := &Gateway{logger: logger}
 	// Client IP resolution only needs the usage configuration, not a store.
 	ips := limiter.New(nil, usage)
@@ -55,7 +63,7 @@ func Build(cfg config.GatewayConfig, usage config.UsageConfig, logger *slog.Logg
 	methods := make([]string, 0, 6)
 	for _, rc := range cfg.Routes {
 		rc = withDefaults(rc)
-		r, err := g.buildRoute(rc, usage, ips)
+		r, err := g.buildRoute(rc, usage, ips, o)
 		if err != nil {
 			_ = g.Close()
 			return nil, fmt.Errorf("gateway route %s: %w", rc.Prefix, err)
@@ -71,7 +79,7 @@ func Build(cfg config.GatewayConfig, usage config.UsageConfig, logger *slog.Logg
 	return g, nil
 }
 
-func (g *Gateway) buildRoute(rc config.RouteConfig, usage config.UsageConfig, ips *limiter.Limiter) (*Route, error) {
+func (g *Gateway) buildRoute(rc config.RouteConfig, usage config.UsageConfig, ips *limiter.Limiter, o options) (*Route, error) {
 	upstream, err := url.Parse(rc.Upstream)
 	if err != nil {
 		return nil, fmt.Errorf("parse upstream: %w", err)
@@ -80,10 +88,16 @@ func (g *Gateway) buildRoute(rc config.RouteConfig, usage config.UsageConfig, ip
 		return nil, fmt.Errorf("upstream must be an absolute http(s) URL, got %q", rc.Upstream)
 	}
 
+	idTokens, err := upstreamTokenSource(rc, upstream, o.idTokens)
+	if err != nil {
+		return nil, err
+	}
+
 	r := &Route{
 		cfg:      rc,
 		upstream: upstream,
 		proxy:    newProxy(rc, upstream, usage, ips, g.logger),
+		idTokens: idTokens,
 	}
 	if rc.RateLimit.Enabled {
 		budget := routeUsage(usage, rc.RateLimit)
@@ -116,6 +130,7 @@ func (g *Gateway) Register(router gin.IRoutes) {
 			"upstream", r.upstream.Redacted(),
 			"methods", r.cfg.Methods,
 			"auth_required", r.cfg.Auth.Required,
+			"upstream_auth", r.idTokens != nil,
 			"rate_limited", r.limiter != nil,
 		)
 	}
@@ -136,9 +151,31 @@ func (g *Gateway) chain(r *Route) []gin.HandlerFunc {
 		}
 		chain = append(chain, middleware.RateLimit(r.limiter, g.logger))
 	}
-	return append(chain, func(c *gin.Context) {
+	return append(chain, g.forward(r))
+}
+
+// forward sends the request upstream. The client may not supply the gateway's
+// Cloud Run credential: any inbound X-Serverless-Authorization is dropped and,
+// for upstream_auth routes, replaced by the gateway's own ID token. The
+// client's Authorization header is never touched.
+func (g *Gateway) forward(r *Route) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Header.Del(ServerlessAuthorizationHeader)
+		if r.idTokens != nil {
+			tok, err := r.idTokens.Token()
+			if err != nil {
+				g.logger.Error("gateway upstream credential unavailable",
+					"prefix", r.cfg.Prefix,
+					"upstream", r.upstream.Redacted(),
+					"error", err,
+				)
+				middleware.AbortJSONError(c, http.StatusBadGateway, "upstream unavailable")
+				return
+			}
+			c.Request.Header.Set(ServerlessAuthorizationHeader, "Bearer "+tok.AccessToken)
+		}
 		r.proxy.ServeHTTP(proxyWriter{c.Writer}, c.Request)
-	})
+	}
 }
 
 // proxyWriter hides gin's CloseNotifier from the reverse proxy (gin's

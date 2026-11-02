@@ -61,9 +61,9 @@ func (u *recorder) request() *http.Request {
 
 // newServer builds a gateway engine (with the root middleware that matters
 // here) in front of a real HTTP server, as in production.
-func newServer(t *testing.T, cfg config.GatewayConfig, usage config.UsageConfig) *httptest.Server {
+func newServer(t *testing.T, cfg config.GatewayConfig, usage config.UsageConfig, opts ...Option) *httptest.Server {
 	t.Helper()
-	gw, err := Build(cfg, usage, testLogger())
+	gw, err := Build(cfg, usage, testLogger(), opts...)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

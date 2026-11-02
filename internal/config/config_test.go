@@ -240,6 +240,8 @@ sites:
           timeout: 5s
           auth:
             required: true
+          upstream_auth:
+            mode: google_id_token
           rate_limit:
             enabled: true
             max_requests_per_window: 20
@@ -280,6 +282,9 @@ sites:
 	}
 	if !r.Auth.Required {
 		t.Errorf("auth = %+v", r.Auth)
+	}
+	if r.UpstreamAuth.Mode != UpstreamAuthGoogleIDToken || r.UpstreamAuth.Audience != "" {
+		t.Errorf("upstream auth = %+v", r.UpstreamAuth)
 	}
 	if !r.RateLimit.Enabled || r.RateLimit.MaxRequestsPerWindow != 20 {
 		t.Errorf("rate limit = %+v", r.RateLimit)
@@ -372,6 +377,16 @@ func TestLoadGatewayValidation(t *testing.T) {
 			name:   "missing methods",
 			routes: "[{prefix: /api, upstream: http://a}]",
 			want:   "methods is required",
+		},
+		{
+			name:   "unknown upstream auth mode",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET], upstream_auth: {mode: magic}}]",
+			want:   "unknown upstream_auth.mode \"magic\"",
+		},
+		{
+			name:   "invalid upstream auth audience",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET], upstream_auth: {mode: google_id_token, audience: svc}}]",
+			want:   "upstream_auth.audience must be an absolute http(s) URL",
 		},
 		{
 			name:   "unsupported method",
