@@ -1,0 +1,85 @@
+# Release of the __APP_NAME__ SPA to the goserve gateway.
+#
+# On every tag vX.Y.Z: production build -> gs://<bucket>/<prefix>/<tag>/
+# (immutable history) -> promoted to gs://<bucket>/<prefix>/latest/, which the
+# goserve site serves (gateway/site.prod.yaml). Assets are copied before
+# index.html, so visitors never get an index whose assets are missing; goserve
+# revalidates index.html on every load, so the release is live at once.
+# Rollback: `task release:rollback VERSION=vX.Y.Z` (or re-run this workflow on
+# the old tag).
+#
+# Repository variables: GCP_PROJECT, GCS_BUCKET, GCS_PREFIX, WIF_PROVIDER,
+# WIF_SERVICE_ACCOUNT (needs roles/storage.objectAdmin on the bucket).
+# GitHub environment "production" variables override the build-time values of
+# .env.production: VITE_OIDC_ISSUER, VITE_OIDC_CLIENT_ID, VITE_OIDC_SCOPE.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # run it on a tag (Use workflow from: Tags) to re-release / roll back
+
+permissions:
+  contents: read
+  id-token: write # Workload Identity Federation
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Only tags are released: a run from a branch would publish unreviewed code.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      BUCKET: ${{ vars.GCS_BUCKET || '__GCS_BUCKET__' }}
+      PREFIX: ${{ vars.GCS_PREFIX || '__GCS_PREFIX__' }}
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build
+        env:
+          VITE_OIDC_ISSUER: ${{ vars.VITE_OIDC_ISSUER }}
+          VITE_OIDC_CLIENT_ID: ${{ vars.VITE_OIDC_CLIENT_ID }}
+          VITE_OIDC_SCOPE: ${{ vars.VITE_OIDC_SCOPE }}
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          # Empty repository variables must not mask .env.production.
+          for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE; do
+            [ -n "${!v}" ] || unset "$v"
+          done
+          pnpm build
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Upload version
+        run: gcloud storage rsync --recursive dist "gs://${BUCKET}/${PREFIX}/${VERSION}"
+
+      - name: Promote to latest
+        run: |
+          gcloud storage rsync --recursive --exclude='^index\.html$' \
+            "gs://${BUCKET}/${PREFIX}/${VERSION}" "gs://${BUCKET}/${PREFIX}/latest"
+          gcloud storage cp "gs://${BUCKET}/${PREFIX}/${VERSION}/index.html" \
+            "gs://${BUCKET}/${PREFIX}/latest/index.html"
+
+      - name: Summary
+        run: |
+          {
+            echo "### __APP_NAME__ ${VERSION}"
+            echo
+            echo "Live at \`gs://${BUCKET}/${PREFIX}/latest/\` (served by goserve)."
+            echo "First release? Add \`gateway/site.prod.yaml\` to the goserve deployment config and run \`pulumi up\`."
+          } >> "$GITHUB_STEP_SUMMARY"

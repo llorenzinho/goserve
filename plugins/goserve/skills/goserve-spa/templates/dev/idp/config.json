@@ -1,0 +1,17 @@
+{
+  "interactiveLogin": true,
+  "httpServer": "NettyWrapper",
+  "tokenCallbacks": [
+    {
+      "issuerId": "__APP_SLUG__",
+      "tokenExpiry": 3600,
+      "requestMappings": [
+        {
+          "requestParam": "client_id",
+          "match": "*",
+          "claims": { "aud": [__IDP_AUDIENCES__], "roles": [] }
+        }
+      ]
+    }
+  ]
+}

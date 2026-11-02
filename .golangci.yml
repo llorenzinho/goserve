@@ -10,6 +10,12 @@ linters:
     - gosec
     - misspell
     - revive
+  exclusions:
+    rules:
+      # The skill test runs the repository's own scaffold script on temp dirs.
+      - path: test/skill/
+        linters: [gosec]
+        text: "G204|G304|G703"
 
 formatters:
   enable:

@@ -1,0 +1,5 @@
+Hi {{.name}},
+
+{{if .is_new_owner}}you are now the owner of {{.organization}} on {{.product}} (transferred by {{.previous_owner}}).{{else}}you transferred the ownership of {{.organization}} on {{.product}} to {{.new_owner}}.{{end}}
+
+-- The {{.product}} team

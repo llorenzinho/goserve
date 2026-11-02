@@ -1,0 +1,42 @@
+# Production site of __APP_NAME__ on goserve. Paste this entry under `sites:`
+# of the gateway deployment config (goserve repo: deploy/configs/<stack>.yaml)
+# and run `pulumi up` there. Keep the routes in sync with gateway/dev.yaml.
+#
+# Before the first deploy:
+#   - the bucket __GCS_BUCKET__ exists and the release workflow uploaded the
+#     SPA to gs://__GCS_BUCKET__/__GCS_PREFIX__/latest/;
+#   - the gateway service account (`pulumi stack output service_account` in
+#     goserve/deploy) is listed in access.callers of every upstream below
+#     (roles/run.invoker), because routes use upstream_auth google_id_token;
+#   - DNS: after `pulumi up`, apply `pulumi stack output dns_records`.
+
+- host: __SITE_HOST__
+  domain:
+    enabled: true # Cloud Run domain mapping + managed certificate for the host
+  spa:
+    mode: gcs
+    gcs:
+      bucket: __GCS_BUCKET__
+      prefix: __GCS_PREFIX__/latest/
+  gateway:
+    cors:
+      allow_origins: [] # the SPA is same-origin: no CORS
+    routes:
+      - prefix: /api/guser
+        upstream: __GUSER_URL__/guser/v1
+        strip_prefix: true
+        methods: [GET, POST, PUT, PATCH, DELETE]
+        auth: { required: true }
+        upstream_auth: { mode: google_id_token }
+      # @backend:begin
+      - prefix: /api/__BACKEND_SLUG__
+        upstream: __BACKEND_URL__/__BACKEND_SLUG__/v1
+        strip_prefix: true
+        methods: [GET, POST, PUT, PATCH, DELETE]
+        auth: { required: true }
+        upstream_auth: { mode: google_id_token }
+        rate_limit: { enabled: true }
+      # @backend:end
+  usage:
+    max_requests_per_window: 300
+    window: 1m

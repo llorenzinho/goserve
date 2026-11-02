@@ -46,6 +46,9 @@ jobs:
       - name: Integration tests
         run: go test -tags integration ./test/integration/...
 
+      - name: Skill templates
+        run: go test -tags skill ./test/skill/...
+
       - name: Test deploy program
         working-directory: deploy
         run: go vet ./... && go test ./...

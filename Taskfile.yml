@@ -35,7 +35,7 @@ tasks:
       - docker compose logs -f
 
   run:
-    desc: Run the server locally (defaults: local SPA dir, no gateway routes)
+    desc: "Run the server locally (defaults: local SPA dir, no gateway routes)"
     cmds:
       - go run ./cmd/server
 
@@ -64,6 +64,28 @@ tasks:
     desc: Run the end-to-end gateway integration tests
     cmds:
       - go test -race -tags integration ./test/integration/...
+
+  skill:install:
+    desc: Install the goserve-spa skill for Claude Code and opencode (symlinks to this checkout)
+    vars:
+      SKILL: "{{.ROOT_DIR}}/plugins/goserve/skills/goserve-spa"
+    cmds:
+      - mkdir -p ~/.claude/skills ~/.config/opencode/skills
+      - ln -sfn {{.SKILL}} ~/.claude/skills/goserve-spa
+      - ln -sfn {{.SKILL}} ~/.config/opencode/skills/goserve-spa
+      - echo "Installed goserve-spa (Claude Code + opencode)."
+
+  skill:smoke:
+    desc: Render the goserve-spa templates, validate them against goserve and build the SPA
+    vars:
+      OUT:
+        sh: mktemp -d
+    cmds:
+      - defer: rm -rf {{.OUT}}
+      - go test -count=1 -tags skill ./test/skill/...
+      - plugins/goserve/skills/goserve-spa/scripts/scaffold.sh --name "Smoke" --backend orders --dir {{.OUT}}/smoke
+      - cd {{.OUT}}/smoke && docker compose --profile full --profile backend config -q
+      - cd {{.OUT}}/smoke && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install && corepack pnpm typecheck && corepack pnpm build
 
   test:short:
     desc: Run all tests without race detector

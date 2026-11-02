@@ -1,0 +1,3 @@
+<p>Hi {{.name}},</p>
+<p>{{if .is_new_owner}}you are now the owner of <strong>{{.organization}}</strong> on {{.product}} (transferred by {{.previous_owner}}).{{else}}you transferred the ownership of <strong>{{.organization}}</strong> on {{.product}} to {{.new_owner}}.{{end}}</p>
+<p>&mdash; The {{.product}} team</p>

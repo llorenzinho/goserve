@@ -1,0 +1,244 @@
+name: __APP_SLUG__
+
+# Development stack of __APP_NAME__, shaped like production:
+#
+#   browser ──▶ gateway (goserve) ──▶ /                     the SPA build (./dist)
+# @backend:begin
+#                                 ├─▶ /api/__BACKEND_SLUG__  the app's API (profile backend)
+# @backend:end
+#                                 └─▶ /api/guser            GUser
+#
+#   task dev            web (vite build --watch) + gateway + idp + postgres + guser
+#   task dev:full       + Blobster, Gotifier, Pub/Sub, GCS emulator, Mailpit
+# @backend:begin
+#   task dev:backend    + the app's Go backend (../__BACKEND_DIR__, hot reload with air)
+# @backend:end
+#
+# Open http://localhost:8080. Hot reload: `web` rebuilds dist/ on every change
+# and the gateway serves it at once (no cache), exactly like the GCS bucket in
+# production; reload the page to see the change.
+#
+# Host ports: gateway 8080, IdP 8090, Mailpit UI 8025 (full). The services are
+# reachable only through the gateway, as in production.
+#
+# Images from Artifact Registry: `gcloud auth configure-docker
+# europe-west1-docker.pkg.dev` once. Override with GOSERVE_IMAGE, GUSER_IMAGE,
+# BLOBSTER_IMAGE, GOTIFIER_IMAGE.
+
+x-node-user: &host-user
+  user: "${UID:-1000}:${GID:-1000}" # files in dist/ and node_modules/ stay yours
+
+services:
+  # SPA build in watch mode: writes dist/, which the gateway serves.
+  web:
+    image: node:24-alpine
+    <<: *host-user
+    working_dir: /app
+    environment:
+      HOME: /tmp
+      COREPACK_HOME: /tmp/corepack
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      CI: "true" # non-interactive pnpm (store and purge settings: .npmrc)
+    command: sh -c "corepack pnpm install && corepack pnpm build:watch"
+    volumes:
+      - .:/app
+
+  # goserve, configured like the production site (gateway/dev.yaml).
+  gateway:
+    image: ${GOSERVE_IMAGE:-__GOSERVE_IMAGE__}
+    environment:
+      GOSERVE_CONFIG: /config/gateway.yaml
+    volumes:
+      - ./gateway/dev.yaml:/config/gateway.yaml:ro
+      - ./dist:/spa:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      guser:
+        condition: service_started
+
+  # Development identity provider (OIDC, authorization code + PKCE, interactive
+  # login: type any username, it becomes the token subject). Issuer
+  # http://localhost:8090/__APP_SLUG__; access tokens carry the audiences of
+  # dev/idp/config.json. Production: ZITADEL (see the goken skill).
+  idp:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    environment:
+      SERVER_PORT: "8080"
+      JSON_CONFIG_PATH: /idp/config.json
+    volumes:
+      - ./dev/idp/config.json:/idp/config.json:ro
+    ports:
+      - "8090:8080"
+
+  # One Postgres for every service (dev/postgres/init.sql creates the databases).
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: guser
+      POSTGRES_PASSWORD: guser
+      POSTGRES_DB: guser
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guser -d guser"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # GUser: users, organizations, memberships (behind /api/guser).
+  guser:
+    image: ${GUSER_IMAGE:-__GUSER_IMAGE__}
+    environment:
+      GUSER_ENV: dev # dev auth (hmac) towards Blobster/Gotifier in the full stack
+      GUSER_LOG_FORMAT: json
+      GUSER_DB_URL: postgres://guser:guser@postgres:5432/guser?sslmode=disable
+      GUSER_DB_AUTO_MIGRATE: "true"
+      # Tokens are minted for the browser (iss = http://localhost:8090/…): keep
+      # that issuer and fetch the keys through the compose network.
+      GUSER_SECURITY_AUTHENTICATION_OIDC_ISSUER: http://localhost:8090/__APP_SLUG__
+      GUSER_SECURITY_AUTHENTICATION_OIDC_JWKS_URL: http://idp:8080/__APP_SLUG__/jwks
+      # Avatars, emails and events need the full stack (task dev:full).
+      GUSER_PUBSUB_ENABLED: ${STACK_FULL:-false}
+      GUSER_BLOBSTER_ENABLED: ${STACK_FULL:-false}
+      GUSER_GOTIFIER_ENABLED: ${STACK_FULL:-false}
+      GUSER_BLOBSTER_URL: http://blobster:8080
+      GUSER_BLOBSTER_AUTH_MODE: hmac # dev tokens signed with the images' dev keys
+      GUSER_GOTIFIER_URL: http://gotifier:8080
+      GUSER_GOTIFIER_AUTH_MODE: hmac
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+    depends_on:
+      postgres:
+        condition: service_healthy
+      idp:
+        condition: service_started
+
+  # ── profile full ──────────────────────────────────────────────────────────
+  # Pub/Sub emulator (GUser events, Gotifier queue).
+  pubsub:
+    profiles: [full]
+    image: google/cloud-sdk:588.0.0-emulators
+    command: gcloud beta emulators pubsub start --project=guser-dev --host-port=0.0.0.0:8085
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8085/ || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  pubsub-init:
+    profiles: [full]
+    image: google/cloud-sdk:588.0.0-emulators
+    entrypoint: ["/bin/sh", "/init.sh"]
+    environment:
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+    volumes:
+      - ./dev/pubsub/init.sh:/init.sh:ro
+    depends_on:
+      pubsub:
+        condition: service_healthy
+
+  # GCS emulator for Blobster; dev/gcs/data/<bucket> directories are buckets.
+  gcs:
+    profiles: [full]
+    image: fsouza/fake-gcs-server:1.52
+    command:
+      - -scheme=http
+      - -port=4443
+      - -public-host=localhost:4443
+      - -external-url=http://localhost:4443
+      - -backend=filesystem
+      - -filesystem-root=/storage
+      - -data=/data
+    ports:
+      - "4443:4443" # signed URLs are opened by the browser
+    volumes:
+      - ./dev/gcs/data:/data:ro
+      - gcsdata:/storage
+
+  # SMTP sink with web UI: http://localhost:8025
+  mailpit:
+    profiles: [full]
+    image: axllent/mailpit:v1.31
+    ports:
+      - "8025:8025"
+
+  # Files (GUser avatars and logos; the backend through the blobster-client skill).
+  blobster:
+    profiles: [full]
+    image: ${BLOBSTER_IMAGE:-europe-west1-docker.pkg.dev/webapps-494921/personal-projects/blobster:v2.0.0}
+    environment:
+      BLOBSTER_ENV: dev
+      BLOBSTER_DB_URL: postgres://blobster:blobster@postgres:5432/blobster?sslmode=disable
+      BLOBSTER_DB_AUTO_MIGRATE: "true"
+      STORAGE_EMULATOR_HOST: gcs:4443
+      BLOBSTER_STORAGE_GCS_CREDENTIALS_FILE: /dev-gcs/sa.json # task dev:key
+      BLOBSTER_STORAGE_GCS_SIGNED_URL_HOST: localhost:4443
+    volumes:
+      - ./dev/gcs/sa.json:/dev-gcs/sa.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      gcs:
+        condition: service_started
+
+  # Notifications (GUser emails; the backend through the gotifier-client skill),
+  # delivered to Mailpit.
+  gotifier:
+    profiles: [full]
+    image: ${GOTIFIER_IMAGE:-europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotifier:v0.0.1}
+    environment:
+      GOTIFIER_ENV: dev
+      GOTIFIER_DB_URL: postgres://gotifier:gotifier@postgres:5432/gotifier?sslmode=disable
+      GOTIFIER_DB_AUTO_MIGRATE: "true"
+      GOTIFIER_PUBSUB_PUSH_AUTH: none
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+      SMTP_HOST: mailpit
+      GOTIFIER_TEMPLATES_DIR: /templates # GUser's emails + the backend's (dev/gotifier/templates)
+    volumes:
+      - ./dev/gotifier/templates:/templates:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pubsub-init:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+  # @backend:begin
+
+  # ── profile backend ───────────────────────────────────────────────────────
+  # The app's Go API (go-cloud-run-template), from its checkout, hot reload with
+  # air. Behind /api/__BACKEND_SLUG__.
+  backend:
+    profiles: [backend]
+    build:
+      context: ${BACKEND_DIR:-../__BACKEND_DIR__}
+      target: dev
+    working_dir: /app
+    volumes:
+      - ${BACKEND_DIR:-../__BACKEND_DIR__}:/app
+      - gomod:/go/pkg/mod
+      - gocache:/root/.cache/go-build
+    environment:
+      __BACKEND_ENV_PREFIX___DB_URL: postgres://__BACKEND_DB__:__BACKEND_DB__@postgres:5432/__BACKEND_DB__?sslmode=disable
+      # goken (once added, see the goken skill): same issuer/JWKS trick as GUser.
+      __BACKEND_ENV_PREFIX___SECURITY_AUTHENTICATION_OIDC_ISSUER: http://localhost:8090/__APP_SLUG__
+      __BACKEND_ENV_PREFIX___SECURITY_AUTHENTICATION_OIDC_JWKS_URL: http://idp:8080/__APP_SLUG__/jwks
+      __BACKEND_ENV_PREFIX___SECURITY_AUTHENTICATION_OIDC_AUDIENCE: __BACKEND_SLUG__
+      # Private Go modules (llorenzinho/*): task dev:backend passes GH_TOKEN.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${GH_TOKEN:-}@github.com/llorenzinho/.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/llorenzinho/
+    stop_signal: SIGINT
+    depends_on:
+      postgres:
+        condition: service_healthy
+  # @backend:end
+
+volumes:
+  pgdata:
+  gcsdata:
+  # @backend:begin
+  gomod:
+  gocache:
+  # @backend:end

@@ -1,0 +1,11 @@
+{
+  "name": "goserve",
+  "version": "0.1.0",
+  "description": "Skill to scaffold React SPAs served by goserve: gateway routes (SPA + APIs), dev stack with docker-compose and hot reload through the gateway, OIDC login, GUser, optional Go backend, release to GCS.",
+  "author": {
+    "name": "llorenzinho",
+    "url": "https://github.com/llorenzinho"
+  },
+  "repository": "https://github.com/llorenzinho/goserve",
+  "keywords": ["goserve", "gateway", "spa", "react", "vite", "oidc", "guser", "goken", "cloud-run"]
+}
