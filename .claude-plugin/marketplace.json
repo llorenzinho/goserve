@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "goserve",
+  "description": "Claude Code plugins for goserve, the API gateway that serves SPAs and exposes the stack's APIs.",
+  "owner": {
+    "name": "llorenzinho",
+    "url": "https://github.com/llorenzinho"
+  },
+  "plugins": [
+    {
+      "name": "goserve",
+      "description": "Skill to scaffold React SPAs served by goserve: gateway routes (SPA + APIs), dev stack with docker-compose and hot reload through the gateway, OIDC login, GUser, optional Go backend, release to GCS.",
+      "source": "./plugins/goserve",
+      "category": "development"
+    }
+  ]
+}

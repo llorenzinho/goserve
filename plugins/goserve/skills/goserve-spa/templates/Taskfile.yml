@@ -1,0 +1,105 @@
+version: "3"
+
+## __APP_NAME__ task runner (github.com/go-task/task)
+
+vars:
+  BUCKET: __GCS_BUCKET__
+  PREFIX: __GCS_PREFIX__
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  install:
+    desc: Install dependencies (pnpm through corepack)
+    cmds:
+      - corepack pnpm install
+
+  dev:
+    desc: "Dev stack: SPA build in watch mode served by goserve + IdP + GUser (http://localhost:8080)"
+    deps: [dist]
+    cmds:
+      - docker compose up
+
+  dev:full:
+    desc: Dev stack plus Blobster, Gotifier, Pub/Sub, GCS emulator and Mailpit (http://localhost:8025)
+    deps: [dist, dev:key]
+    env:
+      STACK_FULL: "true"
+    cmds:
+      - docker compose --profile full up
+  # @backend:begin
+
+  dev:backend:
+    desc: Dev stack plus the app's Go backend (../__BACKEND_DIR__, hot reload)
+    deps: [dist]
+    env:
+      GH_TOKEN:
+        sh: echo "${GH_TOKEN:-$(gh auth token 2>/dev/null)}"
+    cmds:
+      - docker compose --profile backend up --build
+  # @backend:end
+
+  dev:down:
+    desc: Stop the dev stack
+    cmds:
+      - docker compose --profile full --profile backend down
+
+  dev:reset:
+    desc: Stop the dev stack and drop its data (Postgres, GCS emulator)
+    cmds:
+      - docker compose --profile full --profile backend down -v
+
+  dev:key:
+    desc: Generate the throw-away key Blobster uses with the GCS emulator
+    status: [test -f dev/gcs/sa.json]
+    cmds:
+      - dev/gcs-key.sh
+
+  dev:token:
+    desc: "Print a dev access token (task dev:token USER=alice) for curl against the gateway"
+    silent: true
+    vars:
+      USER: '{{.USER | default "alice"}}'
+    cmds:
+      - dev/token.sh {{.USER}}
+
+  dev:pull:
+    desc: "Pull the stack images (needs: gcloud auth configure-docker europe-west1-docker.pkg.dev)"
+    cmds:
+      - docker compose --profile full pull --ignore-buildable
+
+  dist:
+    # The gateway mounts ./dist: create it as the current user before compose
+    # does (as root).
+    internal: true
+    status: [test -d dist]
+    cmds:
+      - mkdir -p dist
+
+  build:
+    desc: Production build into dist/ (.env.production)
+    cmds:
+      - corepack pnpm build
+
+  typecheck:
+    desc: Type-check the SPA
+    cmds:
+      - corepack pnpm typecheck
+
+  release:list:
+    desc: List the released versions in the bucket
+    cmds:
+      - gcloud storage ls gs://{{.BUCKET}}/{{.PREFIX}}/
+
+  release:rollback:
+    desc: "Serve a previous version (task release:rollback VERSION=v1.2.3)"
+    requires:
+      vars: [VERSION]
+    cmds:
+      # Assets first, index.html last: visitors never get an index whose
+      # assets are missing. Old hashed assets stay (harmless, never requested).
+      - gcloud storage rsync --recursive --exclude='^index\.html$' gs://{{.BUCKET}}/{{.PREFIX}}/{{.VERSION}} gs://{{.BUCKET}}/{{.PREFIX}}/latest
+      - gcloud storage cp gs://{{.BUCKET}}/{{.PREFIX}}/{{.VERSION}}/index.html gs://{{.BUCKET}}/{{.PREFIX}}/latest/index.html

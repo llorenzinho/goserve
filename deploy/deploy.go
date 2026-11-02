@@ -244,6 +244,9 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 
 	ctx.Export("url", service.Uri)
 	ctx.Export("image", pulumi.String(cfg.Image.Ref))
+	// The gateway's identity: add it to access.callers (roles/run.invoker) of
+	// the Cloud Run services reached with upstream_auth google_id_token.
+	ctx.Export("service_account", sa.Email)
 	return nil
 }
 

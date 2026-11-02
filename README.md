@@ -28,6 +28,8 @@ internal/token        HMAC-signed cookie tokens (client can't forge identity)
 internal/ratelimit    Store interface + in-memory sliding window
 internal/exampleapi   handlers of cmd/example-api
 test/integration      end-to-end tests (build tag `integration`)
+test/skill            goserve-spa skill templates validated against the gateway (build tag `skill`)
+plugins/goserve       Claude Code / opencode plugin: the goserve-spa skill (linked from skills/, .opencode/skills/)
 deploy/               Pulumi program: build → push → Cloud Run (one config per project)
 dev/sample-spa        demo SPA (also uploaded to S3 in dev)
 ```
@@ -90,6 +92,25 @@ Rules (checked at startup, with the offending `gateway.routes[i]` in the error):
 
 - prefixes start with `/`, have no trailing slash, contain only unreserved URL characters, are unique and **never nested** (`/api` and `/api/orders` cannot coexist) and cannot shadow `/healthz`;
 - `upstream` is an absolute `http(s)` URL.
+
+### Calling Cloud Run services (`upstream_auth`)
+
+Internal services on Cloud Run usually admit only listed invokers (`roles/run.invoker`). A route authenticates **the gateway itself** to such a service with:
+
+```yaml
+    - prefix: /api/guser
+      upstream: https://guser-xyz-ew.a.run.app/guser/v1
+      strip_prefix: true
+      methods: [GET, POST, PATCH, DELETE]
+      auth: { required: true }
+      upstream_auth:
+        mode: google_id_token          # none (default) | google_id_token
+        # audience: https://guser-xyz-ew.a.run.app   # default: scheme+host of upstream
+```
+
+The gateway obtains a Google-signed ID token (Application Default Credentials: the metadata server on Cloud Run) and sends it in `X-Serverless-Authorization`; Cloud Run verifies and strips it. The client's `Authorization` header is still forwarded unchanged, so the service keeps verifying the end user. An `X-Serverless-Authorization` sent by a client is always dropped. The server fails at startup when no ID token source is available, and answers a generic `502` if a token cannot be refreshed.
+
+Grant access by adding the gateway's service account (`pulumi stack output service_account`) to the service's `access.callers`. In local development leave `upstream_auth` out: the compose services have no IAM.
 
 ### Security
 
@@ -203,6 +224,26 @@ Key points:
   idle instances); the rest falls mostly inside GCP free tiers.
 - **Taskfile** — `task deploy:preview` / `deploy:up` / `deploy:down`
   (`STACK=<name>`) wrap the Pulumi commands for manual deploys.
+
+## Claude Code / opencode plugin
+
+The `goserve-spa` skill helps build React SPAs served by this gateway in a
+frontend repository: it defines the routes the site exposes (dev and
+production), scaffolds the SPA (Vite, React, TanStack Query, OIDC + PKCE) with a
+docker-compose stack where goserve serves the live build in front of GUser (and
+optionally the app's Go backend, Blobster, Gotifier), and the release to GCS +
+the goserve site entry. It works with the `guser`, `goken`,
+`go-cloud-run-scaffold`, `gotifier-client` and `blobster-client` skills.
+
+```
+/plugin marketplace add llorenzinho/goserve      # Claude Code
+/plugin install goserve@goserve
+task skill:install                               # opencode / local checkout (symlinks)
+```
+
+`task skill:smoke` validates the templates (rendering, gateway config load,
+`docker compose config`, SPA typecheck and build). See
+[`plugins/goserve`](plugins/goserve).
 
 ## Modularity
 

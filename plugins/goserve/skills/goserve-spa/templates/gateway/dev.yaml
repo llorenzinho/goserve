@@ -1,0 +1,48 @@
+# goserve configuration of the development stack (docker-compose service
+# "gateway"). Same shape as production: the SPA is served by the gateway and
+# every API call goes through a gateway route. Differences from production:
+# the SPA comes from the local build (./dist mounted at /spa, no cache), the
+# upstreams are compose services without Cloud Run IAM (no upstream_auth),
+# plain HTTP (no HSTS).
+#
+# Production counterpart: gateway/site.prod.yaml. Keep the routes in sync.
+
+logger:
+  level: info
+  format: text
+
+security:
+  hsts_max_age: 0s
+
+spa:
+  mode: local
+  index_document: index.html
+  cache_ttl: 0s # read dist/ on every request: each rebuild is live
+  local:
+    dir: /spa
+
+gateway:
+  cors:
+    allow_origins: [] # the SPA is same-origin: no CORS
+  routes:
+    # GUser: users, organizations, memberships (guser skill).
+    - prefix: /api/guser
+      upstream: http://guser:8080/guser/v1
+      strip_prefix: true
+      methods: [GET, POST, PUT, PATCH, DELETE]
+      auth: { required: true }
+    # @backend:begin
+    # The app's own API (go-cloud-run-template service, base_path /__BACKEND_SLUG__).
+    - prefix: /api/__BACKEND_SLUG__
+      upstream: http://backend:8080/__BACKEND_SLUG__/v1
+      strip_prefix: true
+      methods: [GET, POST, PUT, PATCH, DELETE]
+      auth: { required: true }
+      rate_limit: { enabled: true }
+    # @backend:end
+
+usage:
+  strategy: ip
+  max_requests_per_window: 300
+  window: 1m
+  cookie_secure: false

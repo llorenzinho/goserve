@@ -310,6 +310,10 @@ docker push europe-west1-docker.pkg.dev/webapps-494921/personal-projects/gotools
   required DNS records are exported as `dns_records`)
 - `roles/run.invoker` for `allUsers` when `service.public = true`
 
+Outputs: `url`, `image`, `dns_records` and `service_account` — the gateway's
+identity. Add `service_account` to `access.callers` of every Cloud Run service
+a route reaches with `upstream_auth: { mode: google_id_token }`.
+
 The Artifact Registry repository is created idempotently by the CI pipeline
 (not by Pulumi).
 
