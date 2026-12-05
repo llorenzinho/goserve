@@ -283,12 +283,26 @@ pulumi stack output url -s prod
 ```
 
 Or via the Taskfile from the repo root (the deploy tasks run `pulumi` inside
-`deploy/`, so the config path is still relative to `deploy/`):
+`deploy/`, so the config path is still relative to `deploy/`). The tasks load
+`deploy/.env.local` automatically and default `GOSERVE_DEPLOY_CONFIG` to
+`configs/<stack>.yaml`, so `.env.local` only needs the passphrase (plus any
+secret the config uses):
 
 ```sh
-GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:preview STACK=prod
-GOSERVE_DEPLOY_CONFIG=configs/prod.yaml task deploy:up      STACK=prod
+task deploy:preview STACK=prod
+task deploy:up      STACK=prod
 ```
+
+Explicit environment variables still win over `.env.local`, which is handy for a
+one-off config or an image override:
+
+```sh
+GOSERVE_DEPLOY_CONFIG=configs/staging.yaml task deploy:up STACK=staging
+```
+
+> `deploy/.env.local` is gitignored and loaded for the deploy tasks only. Its
+> values override the YAML, so keep it to secrets and the passphrase: a stale
+> `GOSERVE_DEPLOY_IMAGE_REF` there would silently pin an old image.
 
 To build and push an image manually (e.g. to test before wiring CI):
 

@@ -122,19 +122,31 @@ tasks:
     desc: Preview the Pulumi Cloud Run deployment (task deploy:preview STACK=acme)
     vars:
       STACK: '{{.STACK | default "prod"}}'
+    dotenv: ['deploy/.env.local']
+    preconditions:
+      - sh: '! test -f "deploy/Pulumi.{{.STACK}}.yaml" || ! grep -q "^encryptionsalt:" "deploy/Pulumi.{{.STACK}}.yaml" || [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || [ -n "$PULUMI_CONFIG_PASSPHRASE_FILE" ]'
+        msg: 'stack "{{.STACK}}" is passphrase-encrypted: set PULUMI_CONFIG_PASSPHRASE (or PULUMI_CONFIG_PASSPHRASE_FILE) in deploy/.env.local'
     cmds:
-      - cd deploy && pulumi preview -s {{.STACK}}
+      - cd deploy && GOSERVE_DEPLOY_CONFIG="${GOSERVE_DEPLOY_CONFIG:-configs/{{.STACK}}.yaml}" pulumi preview -s {{.STACK}}
 
   deploy:up:
     desc: Build and deploy to Cloud Run via Pulumi (task deploy:up STACK=acme)
     vars:
       STACK: '{{.STACK | default "prod"}}'
+    dotenv: ['deploy/.env.local']
+    preconditions:
+      - sh: '! test -f "deploy/Pulumi.{{.STACK}}.yaml" || ! grep -q "^encryptionsalt:" "deploy/Pulumi.{{.STACK}}.yaml" || [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || [ -n "$PULUMI_CONFIG_PASSPHRASE_FILE" ]'
+        msg: 'stack "{{.STACK}}" is passphrase-encrypted: set PULUMI_CONFIG_PASSPHRASE (or PULUMI_CONFIG_PASSPHRASE_FILE) in deploy/.env.local'
     cmds:
-      - cd deploy && pulumi up -s {{.STACK}} --yes
+      - cd deploy && GOSERVE_DEPLOY_CONFIG="${GOSERVE_DEPLOY_CONFIG:-configs/{{.STACK}}.yaml}" pulumi up -s {{.STACK}} --yes
 
   deploy:down:
     desc: Destroy the Pulumi Cloud Run deployment (task deploy:down STACK=acme)
     vars:
       STACK: '{{.STACK | default "prod"}}'
+    dotenv: ['deploy/.env.local']
+    preconditions:
+      - sh: '! test -f "deploy/Pulumi.{{.STACK}}.yaml" || ! grep -q "^encryptionsalt:" "deploy/Pulumi.{{.STACK}}.yaml" || [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || [ -n "$PULUMI_CONFIG_PASSPHRASE_FILE" ]'
+        msg: 'stack "{{.STACK}}" is passphrase-encrypted: set PULUMI_CONFIG_PASSPHRASE (or PULUMI_CONFIG_PASSPHRASE_FILE) in deploy/.env.local'
     cmds:
-      - cd deploy && pulumi destroy -s {{.STACK}} --yes
+      - cd deploy && GOSERVE_DEPLOY_CONFIG="${GOSERVE_DEPLOY_CONFIG:-configs/{{.STACK}}.yaml}" pulumi destroy -s {{.STACK}} --yes

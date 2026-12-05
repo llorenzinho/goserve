@@ -17,8 +17,6 @@ project: webapps-494921
 region: europe-west1
 
 image:
-  # Digest from the CI run summary. Prefer the digest over a mutable tag:
-  # only then does Pulumi detect image changes and stay reproducible.
   ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/goserve@sha256:669f2c5e78bf3f6b27d6af7ba2b523929fb7fff93066495e7540de23b059a43c"
 
 service:
@@ -27,15 +25,26 @@ service:
   max_instances: 5
   cpu: "1"
   memory: "256Mi"
-  cpu_idle: true             # CPU only during requests (throttled) -- allows 256Mi
+  cpu_idle: true
   public: true
   env: {}
 
-# Sites. `domain.enabled` creates a Cloud Run domain mapping for that host
-# (Google-managed TLS certificate). Cloud DNS is managed by hand: after
-# `pulumi up`, read the required records with
-# `pulumi stack output dns_records -s prod`.
 sites:
+  - host: lorenzo.devskit.net
+    domain:
+      enabled: true
+    spa:
+      mode: gcs
+      gcs:
+        bucket: cdn-webapps-rto103ls-data
+        prefix: portfolio/latest/
+    gateway:
+      cors:
+        allow_origins: []
+      routes: []
+    usage:
+      max_requests_per_window: 120
+      window: 1m
   - host: dge.devskit.net
     domain:
       enabled: true
@@ -46,28 +55,20 @@ sites:
         prefix: dge-ferro-e-acciaio/latest/
     gateway:
       cors:
-        allow_origins: []          # same-origin SPA: no CORS needed
+        allow_origins: []
       routes: []
-      # Example (the bearer token is passed through; the upstream validates it):
-      #  - prefix: /api/orders
-      #    upstream: https://orders-xyz-ew.a.run.app
-      #    strip_prefix: true
-      #    methods: [GET, POST]
-      #    auth: { required: true }
-      #    rate_limit: { enabled: true, max_requests_per_window: 60, window: 1m }
     usage:
       max_requests_per_window: 120
       window: 1m
 
-# Single-site fallback keys (ignored in multi-site mode above).
 spa:
   mode: gcs
   bucket: ""
   seed_dir: "../dev/sample-spa"
   proxy_url: ""
 usage:
-  strategy: ip               # ip | cookie | ip-and-cookie (cookie strategies need cookie_secret)
+  strategy: ip
   client_ip_source: x_forwarded_for
 
 secrets:
-  cookie_secret: ""          # via GOSERVE_DEPLOY_SECRETS_COOKIE_SECRET (cookie strategies only)
+  cookie_secret: ""
