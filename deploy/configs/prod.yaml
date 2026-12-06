@@ -17,7 +17,7 @@ project: webapps-494921
 region: europe-west1
 
 image:
-  ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/goserve@sha256:669f2c5e78bf3f6b27d6af7ba2b523929fb7fff93066495e7540de23b059a43c"
+  ref: "europe-west1-docker.pkg.dev/webapps-494921/personal-projects/goserve@sha256:123f847ee4445a25242e552c401bcd2808e6187d3e2d2b39704045b748b4809f"
 
 service:
   name: goserve
