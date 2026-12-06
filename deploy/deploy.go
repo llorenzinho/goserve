@@ -87,12 +87,13 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 		}
 	}
 	var appConfigSecret *secretmanager.Secret
+	var appConfigVersion *secretmanager.SecretVersion
 	if configFile {
 		rendered, err := renderAppConfig(cfg)
 		if err != nil {
 			return err
 		}
-		appConfigSecret, _, err = makeSecret(ctx, gcpProvider, cfg.Project, "app-config", appConfigSecretID, rendered)
+		appConfigSecret, appConfigVersion, err = makeSecret(ctx, gcpProvider, cfg.Project, "app-config", appConfigSecretID, rendered)
 		if err != nil {
 			return err
 		}
@@ -194,8 +195,10 @@ func deploy(ctx *pulumi.Context, cfg config.Config) error {
 					Secret: appConfigSecret.ID(),
 					Items: cloudrunv2.ServiceTemplateVolumeSecretItemArray{
 						&cloudrunv2.ServiceTemplateVolumeSecretItemArgs{
-							Path:    pulumi.String("config.yaml"),
-							Version: pulumi.String("latest"),
+							Path: pulumi.String("config.yaml"),
+							// Pinned, not "latest": goserve reads its config only at startup, so a
+							// config change must roll a new revision to take effect.
+							Version: appConfigVersion.Version,
 						},
 					},
 				},

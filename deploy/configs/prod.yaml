@@ -41,7 +41,19 @@ sites:
     gateway:
       cors:
         allow_origins: []
-      routes: []
+      routes:
+        # only-agent chat (widget + AG-UI /run), private Cloud Run: same origin, so no CORS.
+        - prefix: /api/agent
+          upstream: https://only-agent-689619275109.europe-west1.run.app
+          strip_prefix: true
+          methods: [GET, POST]
+          max_body_bytes: 160000
+          rate_limit:
+            enabled: true
+            max_requests_per_window: 20
+            window: 1m
+          upstream_auth:
+            mode: google_id_token
     usage:
       max_requests_per_window: 120
       window: 1m
