@@ -419,6 +419,11 @@ func TestLoadGatewayValidation(t *testing.T) {
 			want:   "gateway.routes[0]: unknown cors.mode \"magic\"",
 		},
 		{
+			name:   "passthrough with forwarded cookies",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET], forward_cookies: true, cors: {mode: passthrough}}]",
+			want:   "gateway.routes[0]: cors.mode passthrough cannot be combined with forward_cookies",
+		},
+		{
 			name:   "unsupported method",
 			routes: "[{prefix: /api, upstream: http://a, methods: [get]}]",
 			want:   "unsupported method \"get\"",

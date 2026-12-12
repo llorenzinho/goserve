@@ -110,7 +110,7 @@ By default the site's `gateway.cors` policy answers every route. A route with `c
 - `OPTIONS` (preflight) is forwarded to the upstream and its answer is returned as is. The bearer check is skipped for the preflight (browsers send none); body limit and rate limit still apply;
 - upstream `Access-Control-*` response headers are kept (other fingerprint headers are still stripped).
 
-Other routes of the site are unchanged. With passthrough the upstream alone decides which origins may call it, so it must enforce its own policy.
+Other routes of the site are unchanged. **Security:** the site policy also rejects foreign origins (`403`), which is a CSRF barrier; passthrough removes it. The upstream alone owns origin enforcement and must implement its own policy. Passthrough routes must authenticate with non-ambient credentials, i.e. the `Authorization: Bearer` header, which a cross-site page cannot attach. For this reason `cors.mode: passthrough` combined with `forward_cookies: true` is rejected at startup.
 
 ### Calling Cloud Run services (`upstream_auth`)
 

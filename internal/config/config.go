@@ -481,6 +481,9 @@ func validateGatewayConfig(sl validator.StructLevel) {
 		if r.Prefix == HealthPath || strings.HasPrefix(HealthPath, r.Prefix+"/") {
 			sl.ReportError(r.Prefix, "prefix", fmt.Sprintf("Routes[%d].Prefix", i), "reserved_prefix", r.Prefix)
 		}
+		if r.CORS.Mode == CORSModePassthrough && r.ForwardCookies {
+			sl.ReportError(r.ForwardCookies, "forward_cookies", fmt.Sprintf("Routes[%d].ForwardCookies", i), "cors_passthrough_cookies", "")
+		}
 		for j := range i {
 			other := g.Routes[j].Prefix
 			switch {
@@ -592,6 +595,8 @@ func humanizeGatewayError(fe validator.FieldError) error {
 		return fmt.Errorf("%s: upstream must be an absolute http(s) URL, got %q", at, fe.Value())
 	case "cors_origin":
 		return fmt.Errorf("%s: invalid CORS origin %q (use \"*\" or scheme://host[:port])", at, fe.Value())
+	case "cors_passthrough_cookies":
+		return fmt.Errorf("%s: cors.mode passthrough cannot be combined with forward_cookies (no origin check at the gateway makes cookie auth a CSRF risk; authenticate with a bearer header)", at)
 	case "cors_wildcard_credentials":
 		return fmt.Errorf("%s: allow_origins \"*\" cannot be combined with allow_credentials", at)
 	case "cors_wildcard_mixed":
