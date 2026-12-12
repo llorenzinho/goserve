@@ -76,6 +76,7 @@ gateway:
       strip_prefix: true               # /api/orders/42 → /v1/42
       methods: [GET, POST]             # anything else → 405
       timeout: 10s                     # upstream response headers (default 30s) → 504
+      stream_write_timeout: 10m        # SSE / long streams: replaces server.write_timeout for this route (default: 0 = keep it)
       max_body_bytes: 1048576          # default 1 MiB → 413
       forward_cookies: false           # default: Cookie never forwarded
       auth:
@@ -92,6 +93,12 @@ Rules (checked at startup, with the offending `gateway.routes[i]` in the error):
 
 - prefixes start with `/`, have no trailing slash, contain only unreserved URL characters, are unique and **never nested** (`/api` and `/api/orders` cannot coexist) and cannot shadow `/healthz`;
 - `upstream` is an absolute `http(s)` URL.
+
+### Streaming responses (`stream_write_timeout`)
+
+`server.write_timeout` (default 60s) bounds the whole response, so it cuts SSE and other long streams. A route with `stream_write_timeout` moves the write deadline of its responses to `now + stream_write_timeout` (via `http.ResponseController`); other routes keep `server.write_timeout`. The value is an absolute cap on the response, not an idle timeout. Flushing is immediate (`httputil.ReverseProxy` flushes `text/event-stream`).
+
+`server.read_timeout` (default 15s) is not changed by it: it bounds reading the request, so a long upload (a big POST body) must fit in it. It does not cut a response already streaming. `timeout` is separate and bounds only the wait for upstream response headers.
 
 ### Calling Cloud Run services (`upstream_auth`)
 

@@ -389,6 +389,11 @@ func TestLoadGatewayValidation(t *testing.T) {
 			want:   "upstream_auth.audience must be an absolute http(s) URL",
 		},
 		{
+			name:   "negative stream write timeout",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET], stream_write_timeout: -1s}]",
+			want:   "gateway.routes[0]: stream_write_timeout must not be negative",
+		},
+		{
 			name:   "unsupported method",
 			routes: "[{prefix: /api, upstream: http://a, methods: [get]}]",
 			want:   "unsupported method \"get\"",

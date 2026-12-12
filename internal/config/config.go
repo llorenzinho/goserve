@@ -223,6 +223,11 @@ type RouteConfig struct {
 	Timeout time.Duration `mapstructure:"timeout" validate:"gte=0"`
 	// MaxBodyBytes caps the request body (0 = default).
 	MaxBodyBytes int64 `mapstructure:"max_body_bytes" validate:"gte=0"`
+	// StreamWriteTimeout replaces server.write_timeout for this route: the
+	// whole response may last this long, so SSE and other long streams are not
+	// cut by the global timeout (0 = keep server.write_timeout).
+	// server.read_timeout is unaffected: it only bounds the request upload.
+	StreamWriteTimeout time.Duration `mapstructure:"stream_write_timeout" validate:"gte=0"`
 	// ForwardCookies forwards the client's Cookie header upstream (the
 	// gateway's own identity cookie is always removed).
 	ForwardCookies bool                    `mapstructure:"forward_cookies"`
@@ -585,6 +590,8 @@ func humanizeGatewayError(fe validator.FieldError) error {
 		return fmt.Errorf("%s: methods is required", at)
 	case "Prefix", "Upstream":
 		return fmt.Errorf("%s: %s is required", at, strings.ToLower(fe.Field()))
+	case "StreamWriteTimeout":
+		return fmt.Errorf("%s: stream_write_timeout must not be negative, got %v", at, fe.Value())
 	case "Mode":
 		return fmt.Errorf("%s: unknown upstream_auth.mode %q (supported: none, google_id_token)", at, fe.Value())
 	}

@@ -77,6 +77,7 @@ gateway:
   #    strip_prefix: true            # /api/orders/42 -> /v1/42
   #    methods: [GET, POST]          # others -> 405 (OPTIONS handled by CORS)
   #    timeout: 10s                  # wait for upstream headers (default 30s)
+  #    stream_write_timeout: 10m     # SSE: replaces server.write_timeout for this route (0 = keep it)
   #    max_body_bytes: 1048576       # default 1 MiB -> 413
   #    forward_cookies: false        # default: no Cookie header upstream
   #    auth:

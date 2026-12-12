@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/oauth2"
@@ -174,7 +175,19 @@ func (g *Gateway) forward(r *Route) gin.HandlerFunc {
 			}
 			c.Request.Header.Set(ServerlessAuthorizationHeader, "Bearer "+tok.AccessToken)
 		}
+		extendWriteDeadline(c.Writer, r.cfg.StreamWriteTimeout)
 		r.proxy.ServeHTTP(proxyWriter{c.Writer}, c.Request)
+	}
+}
+
+// extendWriteDeadline replaces the server's per-request write deadline with
+// now+d (d == 0 keeps it). server.read_timeout is left alone: it only bounds
+// the upload of the request (verified by TestStreamWriteTimeout: it does not
+// cut a response already streaming). An error (a writer without deadline
+// support) is ignored: the server timeout then simply stays in force.
+func extendWriteDeadline(w http.ResponseWriter, d time.Duration) {
+	if d > 0 {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 	}
 }
 
