@@ -80,6 +80,8 @@ gateway:
   #    stream_write_timeout: 10m     # SSE: replaces server.write_timeout for this route (0 = keep it)
   #    max_body_bytes: 1048576       # default 1 MiB -> 413
   #    forward_cookies: false        # default: no Cookie header upstream
+  #    cors:
+  #      mode: site                  # site (default) | passthrough: upstream owns CORS, OPTIONS forwarded
   #    auth:
   #      # 401 without "Authorization: Bearer ..." (false = public route).
   #      # The token is always forwarded unchanged: the upstream validates it.

@@ -65,7 +65,11 @@ func newProxy(rc config.RouteConfig, upstream *url.URL, usage config.UsageConfig
 				res.Header.Del(h)
 			}
 			// The gateway owns the CORS policy: upstream Access-Control-*
-			// headers would duplicate or widen it.
+			// headers would duplicate or widen it. Passthrough routes hand
+			// CORS to the upstream instead.
+			if rc.CORS.Mode == config.CORSModePassthrough {
+				return nil
+			}
 			for h := range res.Header {
 				if strings.HasPrefix(h, "Access-Control-") {
 					res.Header.Del(h)

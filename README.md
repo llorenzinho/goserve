@@ -79,6 +79,8 @@ gateway:
       stream_write_timeout: 10m        # SSE / long streams: replaces server.write_timeout for this route (default: 0 = keep it)
       max_body_bytes: 1048576          # default 1 MiB → 413
       forward_cookies: false           # default: Cookie never forwarded
+      cors:
+        mode: site                     # site (default) | passthrough: the upstream owns CORS for this route
       auth:
         required: true                 # 401 without "Authorization: Bearer <token>"; false = public route
       rate_limit:
@@ -99,6 +101,16 @@ Rules (checked at startup, with the offending `gateway.routes[i]` in the error):
 `server.write_timeout` (default 60s) bounds the whole response, so it cuts SSE and other long streams. A route with `stream_write_timeout` moves the write deadline of its responses to `now + stream_write_timeout` (via `http.ResponseController`); other routes keep `server.write_timeout`. The value is an absolute cap on the response, not an idle timeout. Flushing is immediate (`httputil.ReverseProxy` flushes `text/event-stream`).
 
 `server.read_timeout` (default 15s) is not changed by it: it bounds reading the request, so a long upload (a big POST body) must fit in it. It does not cut a response already streaming. `timeout` is separate and bounds only the wait for upstream response headers.
+
+### CORS passthrough (`cors.mode`)
+
+By default the site's `gateway.cors` policy answers every route. A route with `cors: {mode: passthrough}` leaves CORS to its upstream (e.g. a service that already implements it):
+
+- the site CORS middleware is skipped, so a foreign origin is not rejected with `403` by the gateway;
+- `OPTIONS` (preflight) is forwarded to the upstream and its answer is returned as is. The bearer check is skipped for the preflight (browsers send none); body limit and rate limit still apply;
+- upstream `Access-Control-*` response headers are kept (other fingerprint headers are still stripped).
+
+Other routes of the site are unchanged. With passthrough the upstream alone decides which origins may call it, so it must enforce its own policy.
 
 ### Calling Cloud Run services (`upstream_auth`)
 
@@ -127,8 +139,8 @@ Applied to every response, gateway and SPA alike:
 - Request paths with dot-segments, encoded slashes/backslashes or control characters are rejected (`400`) before routing.
 - `X-Request-ID` is accepted only when well-formed, otherwise regenerated; it is propagated upstream.
 - Inbound `Forwarded`/`X-Forwarded-*`/`X-Real-IP` are discarded; the gateway sets `X-Forwarded-For` to the client IP it resolved (`usage.client_ip_source` / `usage.trusted_proxies`) and `X-Forwarded-Host`.
-- Upstream `Server`/`X-Powered-By` and `Access-Control-*` headers are stripped (the gateway owns CORS); upstream errors return a generic JSON `502`/`504` without internal addresses.
-- `OPTIONS` is answered by the gateway and never forwarded; `server.max_header_bytes` and the HTTP server timeouts bound slow or oversized requests.
+- Upstream `Server`/`X-Powered-By` and `Access-Control-*` headers are stripped (the gateway owns CORS, except on `cors.mode: passthrough` routes, which keep `Access-Control-*`); upstream errors return a generic JSON `502`/`504` without internal addresses.
+- `OPTIONS` is answered by the gateway and not forwarded (except on `cors.mode: passthrough` routes); `server.max_header_bytes` and the HTTP server timeouts bound slow or oversized requests.
 
 ### Rate limiting
 

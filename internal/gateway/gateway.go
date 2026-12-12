@@ -7,7 +7,8 @@
 // is forwarded unchanged, so the upstream always validates the caller's own
 // credentials — the gateway never holds or substitutes credentials. Routes
 // can carry a dedicated rate-limit budget built on the shared limiter, and
-// the site's CORS policy applies to all of them.
+// the site's CORS policy applies to all of them, except routes that hand CORS
+// to their upstream (cors.mode: passthrough).
 package gateway
 
 import (
@@ -115,11 +116,16 @@ func (g *Gateway) buildRoute(rc config.RouteConfig, usage config.UsageConfig, ip
 // Register adds every route to the router: the prefix itself and everything
 // below it, for each allowed method plus OPTIONS (CORS preflight). The chain
 // per route is CORS → body limit → bearer check → client id → rate limit →
-// proxy, so preflights and rejected requests never reach the upstream.
+// proxy, so preflights and rejected requests never reach the upstream. The
+// exception is cors.mode: passthrough: the site CORS step is skipped and OPTIONS
+// goes through the same chain (minus the bearer check) to the upstream.
 func (g *Gateway) Register(router gin.IRoutes) {
 	for _, r := range g.routes {
-		chain := g.chain(r)
+		chain := g.chain(r, false)
 		preflight := g.preflightChain()
+		if r.passthrough() {
+			preflight = g.chain(r, true)
+		}
 		for _, path := range []string{r.cfg.Prefix, r.cfg.Prefix + "/*path"} {
 			for _, m := range r.cfg.Methods {
 				router.Handle(m, path, chain...)
@@ -137,13 +143,19 @@ func (g *Gateway) Register(router gin.IRoutes) {
 	}
 }
 
-func (g *Gateway) chain(r *Route) []gin.HandlerFunc {
+// passthrough reports whether the upstream, not the site policy, owns CORS.
+func (r *Route) passthrough() bool { return r.cfg.CORS.Mode == config.CORSModePassthrough }
+
+// chain builds the handlers of a route. preflight is the forwarded OPTIONS
+// of a passthrough route: browsers send preflights without credentials, so
+// the bearer check is skipped for them.
+func (g *Gateway) chain(r *Route, preflight bool) []gin.HandlerFunc {
 	var chain []gin.HandlerFunc
-	if g.cors != nil {
+	if g.cors != nil && !r.passthrough() {
 		chain = append(chain, g.cors)
 	}
 	chain = append(chain, middleware.BodyLimit(r.cfg.MaxBodyBytes))
-	if r.cfg.Auth.Required {
+	if r.cfg.Auth.Required && !preflight {
 		chain = append(chain, middleware.RequireBearer())
 	}
 	if r.limiter != nil {
@@ -200,7 +212,8 @@ type proxyWriter struct{ http.ResponseWriter }
 func (w proxyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // preflightChain answers OPTIONS locally: the CORS middleware handles real
-// preflights, anything else gets an empty 204. OPTIONS is never forwarded.
+// preflights, anything else gets an empty 204. OPTIONS is forwarded only on
+// passthrough routes (see Register).
 func (g *Gateway) preflightChain() []gin.HandlerFunc {
 	answer := func(c *gin.Context) { c.AbortWithStatus(http.StatusNoContent) }
 	if g.cors == nil {

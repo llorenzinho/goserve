@@ -46,6 +46,12 @@ const (
 	// max_body_bytes.
 	DefaultRouteMaxBodyBytes int64 = 1 << 20 // 1 MiB
 
+	// CORSModeSite applies the site's CORS policy to the route (default).
+	CORSModeSite = "site"
+	// CORSModePassthrough leaves CORS to the upstream: the site policy is
+	// skipped, OPTIONS is forwarded and upstream Access-Control-* headers are kept.
+	CORSModePassthrough = "passthrough"
+
 	// HealthPath is the liveness probe path; gateway routes cannot shadow it.
 	HealthPath = "/healthz"
 
@@ -231,9 +237,17 @@ type RouteConfig struct {
 	// ForwardCookies forwards the client's Cookie header upstream (the
 	// gateway's own identity cookie is always removed).
 	ForwardCookies bool                    `mapstructure:"forward_cookies"`
+	CORS           RouteCORSConfig         `mapstructure:"cors"`
 	Auth           RouteAuthConfig         `mapstructure:"auth"`
 	UpstreamAuth   RouteUpstreamAuthConfig `mapstructure:"upstream_auth"`
 	RateLimit      RouteRateLimitConfig    `mapstructure:"rate_limit"`
+}
+
+// RouteCORSConfig selects who answers CORS for a route.
+type RouteCORSConfig struct {
+	// Mode is site (default: the site's gateway.cors policy) or passthrough
+	// (the upstream owns CORS).
+	Mode string `mapstructure:"mode" validate:"omitempty,oneof=site passthrough"`
 }
 
 // RouteUpstreamAuthConfig authenticates the gateway itself to the upstream,
@@ -593,6 +607,9 @@ func humanizeGatewayError(fe validator.FieldError) error {
 	case "StreamWriteTimeout":
 		return fmt.Errorf("%s: stream_write_timeout must not be negative, got %v", at, fe.Value())
 	case "Mode":
+		if strings.Contains(fe.StructNamespace(), ".CORS.") {
+			return fmt.Errorf("%s: unknown cors.mode %q (supported: site, passthrough)", at, fe.Value())
+		}
 		return fmt.Errorf("%s: unknown upstream_auth.mode %q (supported: none, google_id_token)", at, fe.Value())
 	}
 	if strings.Contains(fe.StructNamespace(), ".Methods[") {

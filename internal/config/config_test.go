@@ -341,6 +341,26 @@ sites:
 	}
 }
 
+func TestLoadRouteStreamAndCORSOptions(t *testing.T) {
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+gateway:
+  routes:
+    - prefix: /api/chat
+      upstream: http://a
+      methods: [POST]
+      stream_write_timeout: 10m
+      cors: {mode: passthrough}
+`))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	r := cfg.Gateway.Routes[0]
+	if r.StreamWriteTimeout != 10*time.Minute || r.CORS.Mode != CORSModePassthrough {
+		t.Errorf("route = %+v, want stream_write_timeout 10m and cors passthrough", r)
+	}
+}
+
 func TestLoadGatewayValidation(t *testing.T) {
 	tt := []struct {
 		name   string
@@ -392,6 +412,11 @@ func TestLoadGatewayValidation(t *testing.T) {
 			name:   "negative stream write timeout",
 			routes: "[{prefix: /api, upstream: http://a, methods: [GET], stream_write_timeout: -1s}]",
 			want:   "gateway.routes[0]: stream_write_timeout must not be negative",
+		},
+		{
+			name:   "unknown route cors mode",
+			routes: "[{prefix: /api, upstream: http://a, methods: [GET], cors: {mode: magic}}]",
+			want:   "gateway.routes[0]: unknown cors.mode \"magic\"",
 		},
 		{
 			name:   "unsupported method",
