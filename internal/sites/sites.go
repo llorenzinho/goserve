@@ -46,7 +46,7 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 	r := &Registry{sites: make(map[string]*Site, len(cfg.Sites))}
 
 	if len(cfg.Sites) == 0 {
-		site, err := buildSite("", cfg.SPA, cfg.Gateway, cfg.Usage, logger, r)
+		site, err := buildSite("", cfg.SPA, cfg.Gateway, cfg.Usage, config.SiteSecurityConfig{}, logger, r)
 		if err != nil {
 			_ = r.Close()
 			return nil, fmt.Errorf("build site: %w", err)
@@ -57,7 +57,7 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 
 	for _, sc := range cfg.Sites {
 		host := NormalizeHost(sc.Host)
-		site, err := buildSite(host, sc.SPA, sc.Gateway, effectiveUsage(cfg.Usage, sc.Usage), logger, r)
+		site, err := buildSite(host, sc.SPA, sc.Gateway, effectiveUsage(cfg.Usage, sc.Usage), sc.Security, logger, r)
 		if err != nil {
 			_ = r.Close()
 			return nil, fmt.Errorf("build site %q: %w", host, err)
@@ -67,7 +67,7 @@ func Build(cfg config.Config, logger *slog.Logger) (*Registry, error) {
 	return r, nil
 }
 
-func buildSite(host string, spaCfg config.SPAConfig, gwCfg config.GatewayConfig, usage config.UsageConfig, logger *slog.Logger, r *Registry) (*Site, error) {
+func buildSite(host string, spaCfg config.SPAConfig, gwCfg config.GatewayConfig, usage config.UsageConfig, sec config.SiteSecurityConfig, logger *slog.Logger, r *Registry) (*Site, error) {
 	spaHandler, err := spa.Build(spaCfg, logger)
 	if err != nil {
 		return nil, err
@@ -78,7 +78,7 @@ func buildSite(host string, spaCfg config.SPAConfig, gwCfg config.GatewayConfig,
 	}
 	r.gateways = append(r.gateways, gw)
 
-	engine, err := newSiteEngine(gw, spaHandler, usage)
+	engine, err := newSiteEngine(gw, spaHandler, usage, sec)
 	if err != nil {
 		return nil, err
 	}
@@ -90,13 +90,16 @@ func buildSite(host string, spaCfg config.SPAConfig, gwCfg config.GatewayConfig,
 // path falls through to the SPA. Paths are matched exactly as they are
 // forwarded: no trailing-slash redirects and no slash cleaning, so the route
 // that matched is always the route that forwards.
-func newSiteEngine(gw *gateway.Gateway, spaHandler http.Handler, usage config.UsageConfig) (*gin.Engine, error) {
+func newSiteEngine(gw *gateway.Gateway, spaHandler http.Handler, usage config.UsageConfig, sec config.SiteSecurityConfig) (*gin.Engine, error) {
 	engine := gin.New()
 	engine.HandleMethodNotAllowed = true
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
 	if err := engine.SetTrustedProxies(usage.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("trusted proxies: %w", err)
+	}
+	if mw := middleware.SiteSecurity(sec); mw != nil {
+		engine.Use(mw)
 	}
 	gw.Register(engine)
 	engine.NoMethod(func(c *gin.Context) {

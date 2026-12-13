@@ -142,6 +142,36 @@ Applied to every response, gateway and SPA alike:
 - Upstream `Server`/`X-Powered-By` and `Access-Control-*` headers are stripped (the gateway owns CORS, except on `cors.mode: passthrough` routes, which keep `Access-Control-*`); upstream errors return a generic JSON `502`/`504` without internal addresses.
 - `OPTIONS` is answered by the gateway and not forwarded (except on `cors.mode: passthrough` routes); `server.max_header_bytes` and the HTTP server timeouts bound slow or oversized requests.
 
+### Per-site and per-path security headers
+
+A site can override the global `security.*` headers, site-wide and per path, under `sites[].security`. The override runs after the global headers, on every response of the site (SPA, SPA fallback and proxied gateway routes). Without the key nothing changes.
+
+```yaml
+sites:
+  - host: cdn.example.com            # widget CDN: only /preview.html may be framed, by the dashboard
+    spa: { mode: gcs, gcs: { bucket: assist-widget } }
+    security:
+      paths:
+        - path: /preview.html
+          set: { Content-Security-Policy: "frame-ancestors https://app.example.com" }
+          remove: [X-Frame-Options]   # every other path keeps the global X-Frame-Options: DENY
+  - host: app.example.com            # dashboard: may embed the CDN preview
+    spa: { mode: gcs, gcs: { bucket: assist-dashboard } }
+    security:
+      headers:
+        Content-Security-Policy: "default-src 'self'; frame-src https://cdn.example.com"
+  - host: www.example.com            # landing
+    spa: { mode: gcs, gcs: { bucket: assist-landing } }
+    security:
+      headers:
+        Content-Security-Policy: "default-src 'self'; img-src 'self' data:"
+```
+
+- `headers`: set on every response of the site, replacing the global value. Values must be non-empty, so a header cannot be dropped site-wide by accident (use the global `security.*` keys for that).
+- `paths[]`: exactly one of `path` (exact match) or `prefix` (request path starts with it; must begin with `/`, no wildcards), plus `set` and/or `remove`. Only the most specific matching rule applies: an exact `path` beats any `prefix`, a longer `prefix` beats a shorter one; its `set`/`remove` layer over `headers`. `set` wins over `remove` for the same header.
+- Allowed header names (case-insensitive): `Content-Security-Policy`, `Content-Security-Policy-Report-Only`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`. The last two can be set but never removed. Unknown names, duplicate rules, empty rules and invalid paths fail at startup.
+- When framing is allowed by CSP `frame-ancestors`, remove `X-Frame-Options` on that path: browsers combine both, and `DENY` would still block the frame.
+
 ### Rate limiting
 
 Routes with `rate_limit.enabled` get their own budget. Clients are identified by their **real IP address** (hashed) and/or an **HMAC-signed `gs_id` cookie**, depending on `usage.strategy`:

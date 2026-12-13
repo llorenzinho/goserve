@@ -325,3 +325,24 @@ func TestRequireBearer(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteSecurityPrecedence(t *testing.T) {
+	mw := SiteSecurity(config.SiteSecurityConfig{
+		Headers: map[string]string{"Content-Security-Policy": "site"},
+		Paths: []config.PathSecurityConfig{
+			{Prefix: "/a/", Set: map[string]string{"Content-Security-Policy": "short"}},
+			{Prefix: "/a/b/", Set: map[string]string{"Content-Security-Policy": "long"}},
+			{Path: "/a/b/c", Remove: []string{"X-Frame-Options"}},
+		},
+	})
+	for path, want := range map[string]string{"/": "site", "/a/x": "short", "/a/b/x": "long", "/a/b/c": "site"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := serve(req, func(c *gin.Context) { c.Header("X-Frame-Options", "DENY") }, mw)
+		if got := rec.Header().Get("Content-Security-Policy"); got != want {
+			t.Errorf("%s: CSP = %q, want %q", path, got, want)
+		}
+	}
+	if SiteSecurity(config.SiteSecurityConfig{}) != nil {
+		t.Error("empty config must yield no middleware")
+	}
+}

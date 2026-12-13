@@ -491,3 +491,48 @@ func TestCommittedConfigsLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadSiteSecurity(t *testing.T) {
+	t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, `
+sites:
+  - host: cdn.example.com
+    spa: { mode: local, local: { dir: dev } }
+    security:
+      headers: { Referrer-Policy: no-referrer }
+      paths:
+        - path: /preview.html
+          set: { Content-Security-Policy: "frame-ancestors https://app.example.com" }
+          remove: [X-Frame-Options]
+`))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	p := cfg.Sites[0].Security.Paths[0]
+	if p.Path != "/preview.html" || len(p.Remove) != 1 || len(p.Set) != 1 {
+		t.Errorf("paths = %+v", cfg.Sites[0].Security.Paths)
+	}
+}
+
+func TestLoadSiteSecurityInvalid(t *testing.T) {
+	for name, sec := range map[string]string{
+		"unknown header":      `headers: { Set-Cookie: x }`,
+		"empty value":         `headers: { Referrer-Policy: "" }`,
+		"empty path":          `paths: [{ set: { X-Frame-Options: DENY } }]`,
+		"path and prefix":     `paths: [{ path: /a, prefix: /b, remove: [X-Frame-Options] }]`,
+		"relative path":       `paths: [{ path: a, remove: [X-Frame-Options] }]`,
+		"wildcard":            `paths: [{ prefix: "/a/*", remove: [X-Frame-Options] }]`,
+		"noop rule":           `paths: [{ path: /a }]`,
+		"duplicate":           `paths: [{ path: /a, remove: [X-Frame-Options] }, { path: /a, remove: [Referrer-Policy] }]`,
+		"unremovable header":  `paths: [{ path: /a, remove: [X-Content-Type-Options] }]`,
+		"unsupported removal": `paths: [{ path: /a, remove: [Set-Cookie] }]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GOSERVE_CONFIG", writeConfigFile(t, "sites:\n  - host: cdn.example.com\n    spa: { mode: local, local: { dir: dev } }\n    security: { "+sec+" }\n"))
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "sites[].security") {
+				t.Errorf("Load() error = %v, want security validation error", err)
+			}
+		})
+	}
+}

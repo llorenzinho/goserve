@@ -182,3 +182,64 @@ func TestHostFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestSitePerPathSecurityHeaders(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(t)
+	cfg.Sites = []config.SiteConfig{{
+		Host: "cdn.example.com",
+		SPA:  cfg.SPA,
+		Gateway: config.GatewayConfig{Routes: []config.RouteConfig{{
+			Prefix: "/api", Upstream: upstream.URL, Methods: []string{http.MethodGet},
+		}}},
+		Security: config.SiteSecurityConfig{
+			Headers: map[string]string{"Referrer-Policy": "no-referrer"},
+			Paths: []config.PathSecurityConfig{{
+				Path:   "/preview.html",
+				Set:    map[string]string{"Content-Security-Policy": "frame-ancestors https://app.example.com"},
+				Remove: []string{"X-Frame-Options"},
+			}},
+		},
+	}}
+	reg, err := Build(cfg, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reg.Close() }()
+
+	root := gin.New()
+	// Stand-in for the global middleware.Security: DENY on every response.
+	root.Use(func(c *gin.Context) { c.Header("X-Frame-Options", "DENY") })
+	root.NoRoute(reg.Dispatch(testLogger()))
+
+	for _, tc := range []struct {
+		path    string
+		xfo     string
+		csp     string
+		wantRef string
+	}{
+		{"/preview.html", "", "frame-ancestors https://app.example.com", "no-referrer"},
+		{"/", "DENY", "", "no-referrer"},               // SPA index
+		{"/deep/spa/route", "DENY", "", "no-referrer"}, // SPA fallback
+		{"/api/x", "DENY", "", "no-referrer"},          // proxied route
+		{"/preview.html/x", "DENY", "", "no-referrer"}, // exact match only
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Host = "cdn.example.com"
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		if got := rec.Header().Get("X-Frame-Options"); got != tc.xfo {
+			t.Errorf("%s: X-Frame-Options = %q, want %q", tc.path, got, tc.xfo)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != tc.csp {
+			t.Errorf("%s: CSP = %q, want %q", tc.path, got, tc.csp)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != tc.wantRef {
+			t.Errorf("%s: Referrer-Policy = %q, want %q", tc.path, got, tc.wantRef)
+		}
+	}
+}

@@ -29,6 +29,8 @@ security:
   referrer_policy: strict-origin-when-cross-origin
   permissions_policy: "camera=(), microphone=(), geolocation=(), payment=()"
   cross_origin_opener_policy: same-origin
+# Per-site/per-path overrides: sites[].security.headers / .paths (see README,
+# "Per-site and per-path security headers").
 
 spa:
   # How to serve the SPA: local | s3 | gcs | proxy

@@ -36,6 +36,46 @@ func Security(cfg config.SecurityConfig) gin.HandlerFunc {
 	}
 }
 
+// SiteSecurity applies a site's header overrides after the global Security
+// middleware: site-wide Headers first, then the single most specific path
+// rule (exact path over prefix, longer prefix over shorter), whose Set
+// replaces and Remove deletes headers. It returns nil when there is nothing
+// to override. Applies to every response of the site (gateway and SPA).
+func SiteSecurity(cfg config.SiteSecurityConfig) gin.HandlerFunc {
+	if len(cfg.Headers) == 0 && len(cfg.Paths) == 0 {
+		return nil
+	}
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		for k, v := range cfg.Headers {
+			h.Set(k, v)
+		}
+		if r := matchPath(cfg.Paths, c.Request.URL.Path); r != nil {
+			for _, k := range r.Remove {
+				h.Del(k)
+			}
+			for k, v := range r.Set {
+				h.Set(k, v)
+			}
+		}
+		c.Next()
+	}
+}
+
+func matchPath(rules []config.PathSecurityConfig, path string) *config.PathSecurityConfig {
+	var best *config.PathSecurityConfig
+	for i := range rules {
+		r := &rules[i]
+		if r.Path != "" && r.Path == path {
+			return r
+		}
+		if r.Prefix != "" && strings.HasPrefix(path, r.Prefix) && (best == nil || len(r.Prefix) > len(best.Prefix)) {
+			best = r
+		}
+	}
+	return best
+}
+
 // CORS builds the gin-contrib/cors policy of a site's gateway routes. It
 // returns nil when no origin is allowed: cross-origin requests then get no
 // Access-Control-* headers and the browser blocks them. Disallowed origins

@@ -13,6 +13,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -103,6 +104,50 @@ type SiteConfig struct {
 	SPA     SPAConfig       `mapstructure:"spa"`
 	Gateway GatewayConfig   `mapstructure:"gateway"`
 	Usage   SiteUsageConfig `mapstructure:"usage"`
+	// Security overrides the global security headers for this site and, per
+	// path, for individual paths. Absent = the global headers apply as is.
+	Security SiteSecurityConfig `mapstructure:"security"`
+}
+
+// SiteSecurityConfig layers response-header overrides over the global
+// security headers. Header names are matched case-insensitively and limited
+// to a fixed set of security headers (see SecurityHeaders).
+type SiteSecurityConfig struct {
+	// Headers are set on every response of the site, replacing the global
+	// value. A value must be non-empty: a header cannot be dropped site-wide
+	// by accident (use the global security.* keys for that).
+	Headers map[string]string `mapstructure:"headers"`
+	// Paths hold per-path overrides, applied on top of Headers. Only the most
+	// specific matching rule applies: an exact "path" beats any "prefix", and
+	// a longer prefix beats a shorter one.
+	Paths []PathSecurityConfig `mapstructure:"paths"`
+}
+
+// PathSecurityConfig is one per-path header override: exactly one of Path
+// (exact match) or Prefix (the request path starts with it).
+type PathSecurityConfig struct {
+	Path   string `mapstructure:"path"`
+	Prefix string `mapstructure:"prefix"`
+	// Set replaces header values (non-empty values only).
+	Set map[string]string `mapstructure:"set"`
+	// Remove deletes headers from responses on this path (Set wins when a
+	// header is in both).
+	Remove []string `mapstructure:"remove"`
+}
+
+// SecurityHeaders lists the header names site/path overrides may set; the
+// removable ones are those not marked false.
+var SecurityHeaders = map[string]bool{
+	"Content-Security-Policy":             true,
+	"Content-Security-Policy-Report-Only": true,
+	"X-Frame-Options":                     true,
+	"Referrer-Policy":                     true,
+	"Permissions-Policy":                  true,
+	"Cross-Origin-Opener-Policy":          true,
+	"Cross-Origin-Embedder-Policy":        true,
+	"Cross-Origin-Resource-Policy":        true,
+	"Strict-Transport-Security":           false,
+	"X-Content-Type-Options":              false,
 }
 
 // SiteUsageConfig overrides the global usage budget for a single site. Zero
@@ -429,6 +474,7 @@ func init() {
 	registerStructValidation(validateGatewayConfig, GatewayConfig{})
 	registerStructValidation(validateUsageConfig, UsageConfig{})
 	registerStructValidation(validateSitesConfig, Config{})
+	registerStructValidation(validateSiteSecurity, SiteSecurityConfig{})
 }
 
 // validateSitesConfig enforces unique site hostnames.
@@ -441,6 +487,54 @@ func validateSitesConfig(sl validator.StructLevel) {
 			sl.ReportError(s.Host, "Host", "host", "unique", fmt.Sprintf("site %d duplicates host %q", i, host))
 		}
 		seen[host] = struct{}{}
+	}
+}
+
+// validateSiteSecurity checks header names/values and the per-path rules of
+// every site.
+func validateSiteSecurity(sl validator.StructLevel) {
+	s := sl.Current().Interface().(SiteSecurityConfig)
+	report := func(field, msg string) {
+		sl.ReportError(msg, field, field, "site_security", msg)
+	}
+	check := func(where string, set map[string]string) {
+		for k, v := range set {
+			if _, ok := SecurityHeaders[http.CanonicalHeaderKey(k)]; !ok {
+				report("Headers", fmt.Sprintf("%s: unsupported header %q", where, k))
+			}
+			if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
+				report("Headers", fmt.Sprintf("%s: empty or multi-line value for %q", where, k))
+			}
+		}
+	}
+	check("security.headers", s.Headers)
+	seen := map[string]bool{}
+	for i, p := range s.Paths {
+		where := fmt.Sprintf("security.paths[%d]", i)
+		if (p.Path == "") == (p.Prefix == "") {
+			report("Paths", where+": set exactly one of path or prefix")
+			continue
+		}
+		key, val := "path", p.Path
+		if p.Prefix != "" {
+			key, val = "prefix", p.Prefix
+		}
+		if !strings.HasPrefix(val, "/") || strings.ContainsAny(val, "*?# \t") {
+			report("Paths", fmt.Sprintf("%s.%s %q must start with / and contain no wildcards", where, key, val))
+		}
+		if seen[key+val] {
+			report("Paths", fmt.Sprintf("%s: duplicate %s %q", where, key, val))
+		}
+		seen[key+val] = true
+		check(where+".set", p.Set)
+		if len(p.Set) == 0 && len(p.Remove) == 0 {
+			report("Paths", where+": needs set or remove")
+		}
+		for _, h := range p.Remove {
+			if removable, ok := SecurityHeaders[http.CanonicalHeaderKey(h)]; !ok || !removable {
+				report("Paths", fmt.Sprintf("%s.remove: header %q cannot be removed", where, h))
+			}
+		}
 	}
 }
 
@@ -533,6 +627,9 @@ func humanizeValidationErrors(err error) error {
 func humanizeFieldError(fe validator.FieldError) error {
 	if strings.Contains(fe.StructNamespace(), ".Gateway.") {
 		return humanizeGatewayError(fe)
+	}
+	if fe.Tag() == "site_security" {
+		return errors.New("invalid sites[].security: " + fe.Param())
 	}
 	if strings.Contains(fe.StructNamespace(), ".Security.") {
 		return fmt.Errorf("invalid security.%s %q", strings.ToLower(fe.Field()), fe.Value())
