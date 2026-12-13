@@ -124,7 +124,8 @@ type SiteSecurityConfig struct {
 }
 
 // PathSecurityConfig is one per-path header override: exactly one of Path
-// (exact match) or Prefix (the request path starts with it).
+// (exact match) or Prefix (the request path starts with it; it must end with
+// "/" so it only matches whole path segments).
 type PathSecurityConfig struct {
 	Path   string `mapstructure:"path"`
 	Prefix string `mapstructure:"prefix"`
@@ -521,6 +522,11 @@ func validateSiteSecurity(sl validator.StructLevel) {
 		}
 		if !strings.HasPrefix(val, "/") || strings.ContainsAny(val, "*?# \t") {
 			report("Paths", fmt.Sprintf("%s.%s %q must start with / and contain no wildcards", where, key, val))
+		}
+		// Segment boundary: "/preview" would also match "/preview-x" (an SPA
+		// fallback), exposing the shell to the override, e.g. framing.
+		if p.Prefix != "" && !strings.HasSuffix(p.Prefix, "/") {
+			report("Paths", fmt.Sprintf("%s.prefix %q must end with /", where, p.Prefix))
 		}
 		if seen[key+val] {
 			report("Paths", fmt.Sprintf("%s: duplicate %s %q", where, key, val))

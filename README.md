@@ -168,7 +168,7 @@ sites:
 ```
 
 - `headers`: set on every response of the site, replacing the global value. Values must be non-empty, so a header cannot be dropped site-wide by accident (use the global `security.*` keys for that).
-- `paths[]`: exactly one of `path` (exact match) or `prefix` (request path starts with it; must begin with `/`, no wildcards), plus `set` and/or `remove`. Only the most specific matching rule applies: an exact `path` beats any `prefix`, a longer `prefix` beats a shorter one; its `set`/`remove` layer over `headers`. `set` wins over `remove` for the same header.
+- `paths[]`: exactly one of `path` (exact match) or `prefix` (request path starts with it; must begin and end with `/`, so it matches whole path segments only, no wildcards; a prefix rule also covers SPA fallback responses under it), plus `set` and/or `remove`. Only the most specific matching rule applies: an exact `path` beats any `prefix`, a longer `prefix` beats a shorter one; its `set`/`remove` layer over `headers`. `set` wins over `remove` for the same header.
 - Allowed header names (case-insensitive): `Content-Security-Policy`, `Content-Security-Policy-Report-Only`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`. The last two can be set but never removed. Unknown names, duplicate rules, empty rules and invalid paths fail at startup.
 - When framing is allowed by CSP `frame-ancestors`, remove `X-Frame-Options` on that path: browsers combine both, and `DENY` would still block the frame.
 
